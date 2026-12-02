@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private var warmupSamples = 0
     private var lastSensorEventMs: Long = 0L
     private var lastMotionSpikeMs: Long = 0L
+    private var motionWindowStartMs: Long = 0L
     private var lastConfirmedMotionMs: Long = 0L
     private var consecutiveSpikeCount = 0
     private val recentStepTimestamps = ArrayDeque<Long>()
@@ -111,6 +112,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
         warmupSamples = 0
         consecutiveSpikeCount = 0
+        motionWindowStartMs = 0L
+        lastMotionSpikeMs = 0L
+        lastConfirmedMotionMs = 0L
         gravity[0] = 0f
         gravity[1] = 0f
         gravity[2] = 0f
@@ -160,7 +164,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
             lastSensorEventMs = now
             recentStepTimestamps.addLast(now)
-            lastConfirmedMotionMs = now
+            while (recentStepTimestamps.isNotEmpty() && (now - recentStepTimestamps.first()) > 20000L) {
+                recentStepTimestamps.removeFirst()
+            }
+            // Require >= 5 real footsteps within 20s to confirm walking (ignores picking up phone at desk)
+            if (recentStepTimestamps.size >= 5) {
+                lastConfirmedMotionMs = now
+            }
             return
         }
 
@@ -184,17 +194,18 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             val lz = event.values[2] - gravity[2]
             val linearMag = sqrt((lx * lx + ly * ly + lz * lz).toDouble())
 
-            // On a stationary table, linearMag is < 0.15 m/s^2.
-            // Walking or vehicle vibration repeatedly exceeds 0.45 m/s^2.
-            // Require >= 2 spikes within 3 seconds to ignore a single tap on the table.
-            if (linearMag > 0.45) {
-                if (now - lastMotionSpikeMs < 3000L) {
+            // On a motionless table, linearMag is < 0.15 m/s^2.
+            // Briefly lifting a phone at a desk lasts 1-2s; sustained walking or riding spans >= 3.5s
+            // with repeated acceleration spikes (> 0.50 m/s^2).
+            if (linearMag > 0.50) {
+                if (now - lastMotionSpikeMs < 2500L) {
                     consecutiveSpikeCount++
                 } else {
                     consecutiveSpikeCount = 1
+                    motionWindowStartMs = now
                 }
                 lastMotionSpikeMs = now
-                if (consecutiveSpikeCount >= 2 || linearMag > 1.2) {
+                if (consecutiveSpikeCount >= 6 && (now - motionWindowStartMs) >= 3500L) {
                     lastConfirmedMotionMs = now
                 }
             }

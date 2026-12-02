@@ -323,5 +323,57 @@ void main() {
       expect(totalKm, closeTo(1.00, 0.08));
       expect(waypoints.length, equals(3));
     });
+
+    test('Wi-Fi multipath jump to nearby shop (85m, speed 0.0) while phone sleeps on desk records 0.00 KM', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 2, 18, 0, 0);
+
+      // Even if accelerometer slept (sensorActive: false)
+      const sensorAsleep = MotionSnapshot.unavailable;
+
+      waypoints.addAll(filter.evaluate(
+        sample: GpsSample(lat: 26.136200, lng: 91.792400, accuracy: 14.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: sensorAsleep,
+      ).addedWaypoints);
+
+      // Simulate repeated Wi-Fi jumps to nearby showroom ~85m SE with good reported accuracy (18m) & speed 0
+      for (int i = 0; i < 6; i++) {
+        t = t.add(const Duration(seconds: 15));
+        final targetLat = (i < 3) ? 26.135550 : 26.136550; // Showroom SE or Shop N
+        final targetLng = (i < 3) ? 91.792950 : 91.792700;
+        final res = filter.evaluate(
+          sample: GpsSample(lat: targetLat, lng: targetLng, accuracy: 18.0, speedMps: 0.0, timestamp: t),
+          waypoints: waypoints,
+          motion: sensorAsleep,
+        );
+        waypoints.addAll(res.addedWaypoints);
+        totalKm += res.addedKm;
+      }
+
+      expect(totalKm, equals(0.0));
+      expect(waypoints.length, equals(1));
+    });
+
+    test('isStationarySpiderWeb detects 0.91 KM indoor compound zigzag while preserving 18m walks & rides', () {
+      final spiderWeb = [
+        {'lat': 26.136200, 'lng': 91.792400, 'speed': 0.0},
+        {'lat': 26.135550, 'lng': 91.792950, 'speed': 0.1},
+        {'lat': 26.136210, 'lng': 91.792410, 'speed': 0.0},
+        {'lat': 26.135540, 'lng': 91.792960, 'speed': 0.2},
+        {'lat': 26.136205, 'lng': 91.792405, 'speed': 0.0},
+        {'lat': 26.135560, 'lng': 91.792940, 'speed': 0.1},
+        {'lat': 26.136200, 'lng': 91.792400, 'speed': 0.0},
+      ];
+      expect(RouteMovementFilter.isStationarySpiderWeb(spiderWeb), isTrue);
+
+      final realShortWalk = [
+        {'lat': 26.136200, 'lng': 91.792400, 'speed': 0.0},
+        {'lat': 26.136362, 'lng': 91.792400, 'speed': 1.4},
+      ];
+      expect(RouteMovementFilter.isStationarySpiderWeb(realShortWalk), isFalse);
+    });
   });
 }

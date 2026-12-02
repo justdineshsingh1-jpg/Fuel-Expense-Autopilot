@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:http/http.dart' as http;
 import 'package:geolocator/geolocator.dart';
 import '../models/trip_location.dart';
+import '../utils/route_movement_filter.dart';
 
 class RouteMapWidget extends StatefulWidget {
   final String? tripId;
@@ -112,19 +113,13 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
       }
     }
 
-    // Anti-Spider-Web Check (for legacy indoor noisy tracks):
-    // If > 5 points are all clustered within 50m of start point, collapse to a single anchor point.
+    // Anti-Spider-Web Check (for legacy indoor noisy tracks & Wi-Fi multipath zigzags):
+    // Collapses stationary indoor clusters & low-speed compound zigzags to 1 clean pin.
     // Clean 2-5 point short walks (12-49m) remain visible.
-    if (pts.length > 5) {
-      final first = pts.first;
-      final bool hasLeftAnchor = pts.any(
-        (p) => Geolocator.distanceBetween(first.latitude, first.longitude, p.latitude, p.longitude) >= 50.0
-      );
-      if (!hasLeftAnchor) {
-        _points = [first];
-        _calculatedTrackKm = 0.0;
-        return;
-      }
+    if (RouteMovementFilter.isStationarySpiderWeb(waypointsList) && pts.isNotEmpty) {
+      _points = [pts.first];
+      _calculatedTrackKm = 0.0;
+      return;
     }
 
     _computeDistance(pts);

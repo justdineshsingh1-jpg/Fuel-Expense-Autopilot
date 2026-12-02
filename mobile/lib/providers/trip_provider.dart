@@ -150,10 +150,13 @@ class TripProvider with ChangeNotifier {
           _currentWaypoints = List<Map<String, dynamic>>.from(
             (data['waypoints'] as List).map((w) => Map<String, dynamic>.from(w))
           );
+          if (RouteMovementFilter.isStationarySpiderWeb(_currentWaypoints)) {
+            _currentWaypoints = [_currentWaypoints.first];
+            _liveDistance = 0.0;
+          }
         }
 
         // Resume GPS Tracking seamlessly
-        _movementFilter.reset();
         _movementFilter.reset();
         _startGpsTracker();
         _ensureActiveTripInList();

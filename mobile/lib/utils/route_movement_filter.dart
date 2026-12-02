@@ -107,12 +107,19 @@ class RouteMovementFilter {
       return (decision: MovementDecision.rejectedGlitch, addedWaypoints: const [], addedKm: 0.0);
     }
 
-    // 5. Speed & Accuracy Gate (Protects against 1-7 hour closed-building drift):
+    // 5. Speed, Accuracy & Wi-Fi Drift Gate (Protects against 1-7 hour table & closed-building drift):
+    // When motion sensor hasn't detected sustained walking/vibration, Wi-Fi/cell multipath jumps
+    // inside buildings report speed ~0 m/s. Reject jumps < 120m lacking real Doppler speed or motion.
+    if (!motion.hasRecentMotion && sample.speedMps < 1.4 && distFromLast < 120.0) {
+      _pendingCandidate = null;
+      return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
+    }
+
     final bool isFastVehicle = sample.speedMps >= 2.5;
     if (!isFastVehicle) {
       // Slow / walking / resuming from stop:
-      // Reject degraded indoor accuracy (> 38m, or > 28m if motion sensor isn't actively confirming motion).
-      final double maxWalkAccuracy = motion.hasRecentMotion ? 38.0 : 28.0;
+      // Reject degraded indoor accuracy (> 30m). Walking outdoors under open sky has accuracy 3-25m.
+      const double maxWalkAccuracy = 30.0;
       if (sample.accuracy > maxWalkAccuracy) {
         return (decision: MovementDecision.rejectedPoorAccuracy, addedWaypoints: const [], addedKm: 0.0);
       }
@@ -122,7 +129,7 @@ class RouteMovementFilter {
     // while crisp outdoor fixes (accuracy <= 18m) detect 12m+ walking movement promptly!
     final double stepThreshold = isFastVehicle
         ? math.max(20.0, sample.accuracy * 0.7)
-        : math.max(motion.hasRecentMotion ? 12.0 : 18.0, sample.accuracy * 0.65);
+        : math.max(motion.hasRecentMotion ? 12.0 : 25.0, sample.accuracy * 0.65);
 
     // If within stationary noise circle of last confirmed point:
     if (distFromLast < stepThreshold) {
@@ -195,5 +202,49 @@ class RouteMovementFilter {
       'accuracy': s.accuracy,
       'speed': s.speedMps,
     };
+  }
+
+  /// Detects if a waypoints list is a stationary indoor spider-web cluster
+  /// (e.g. > 5 erratic points trapped within 110m of start point with low speeds,
+  /// yet zigzagging back and forth inside the same compound).
+  static bool isStationarySpiderWeb(List<Map<String, dynamic>> waypoints) {
+    if (waypoints.length <= 5) return false;
+    double? startLat;
+    double? startLng;
+    double maxDistFromStart = 0.0;
+    double maxSpeed = 0.0;
+    double totalTrackMeters = 0.0;
+    double? prevLat;
+    double? prevLng;
+
+    for (final w in waypoints) {
+      final lat = (w['lat'] as num?)?.toDouble();
+      final lng = (w['lng'] as num?)?.toDouble();
+      final spd = (w['speed'] as num?)?.toDouble() ?? 0.0;
+      if (lat == null || lng == null || lat == 0.0 || lng == 0.0) continue;
+
+      if (spd > maxSpeed) maxSpeed = spd;
+      if (startLat == null || startLng == null) {
+        startLat = lat;
+        startLng = lng;
+      } else {
+        final dStart = distanceMeters(startLat, startLng, lat, lng);
+        if (dStart > maxDistFromStart) maxDistFromStart = dStart;
+      }
+      if (prevLat != null && prevLng != null) {
+        totalTrackMeters += distanceMeters(prevLat, prevLng, lat, lng);
+      }
+      prevLat = lat;
+      prevLng = lng;
+    }
+
+    if (startLat == null) return false;
+    // Never moved > 50m away
+    if (maxDistFromStart < 50.0) return true;
+    // Indoor Wi-Fi/multipath spider-web: trapped inside 115m lot with low speed (< 2.5 m/s) while zigzagging > 220m
+    if (maxDistFromStart < 115.0 && maxSpeed < 2.5 && totalTrackMeters > 220.0) {
+      return true;
+    }
+    return false;
   }
 }
