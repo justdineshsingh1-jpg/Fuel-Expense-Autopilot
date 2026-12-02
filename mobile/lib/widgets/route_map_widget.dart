@@ -29,6 +29,7 @@ class RouteMapWidget extends StatefulWidget {
 class _RouteMapWidgetState extends State<RouteMapWidget> {
   final MapController _mapController = MapController();
   List<LatLng> _points = [];
+  int _lastWaypointsCount = 0;
   bool _isLoading = true;
   String? _errorMessage;
   double _calculatedTrackKm = 0.0;
@@ -42,7 +43,7 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
   @override
   void didUpdateWidget(covariant RouteMapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final countChanged = (widget.waypoints?.length ?? 0) != (oldWidget.waypoints?.length ?? 0);
+    final countChanged = (widget.waypoints?.length ?? 0) != _lastWaypointsCount;
     final idChanged = widget.tripId != oldWidget.tripId;
     if (countChanged || idChanged) {
       _loadRouteData();
@@ -101,6 +102,7 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
   }
 
   void _parseWaypoints(List<Map<String, dynamic>> waypointsList) {
+    _lastWaypointsCount = waypointsList.length;
     final List<LatLng> pts = [];
     for (final w in waypointsList) {
       final lat = (w['lat'] as num?)?.toDouble();
@@ -110,10 +112,10 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
       }
     }
 
-    // Anti-Spider-Web Check:
-    // If all points are clustered within 50 meters of start point (e.g. sitting at desk),
-    // collapse to a single anchor point so messy indoor bounces are not drawn as roads.
-    if (pts.isNotEmpty) {
+    // Anti-Spider-Web Check (for legacy indoor noisy tracks):
+    // If > 5 points are all clustered within 50m of start point, collapse to a single anchor point.
+    // Clean 2-5 point short walks (12-49m) remain visible.
+    if (pts.length > 5) {
       final first = pts.first;
       final bool hasLeftAnchor = pts.any(
         (p) => Geolocator.distanceBetween(first.latitude, first.longitude, p.latitude, p.longitude) >= 50.0

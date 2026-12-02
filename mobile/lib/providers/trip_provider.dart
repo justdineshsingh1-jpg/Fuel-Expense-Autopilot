@@ -6,11 +6,15 @@ import '../models/trip_log.dart';
 import '../models/fuel_bill.dart';
 import '../services/trip_service.dart';
 import '../services/location_service.dart';
+import '../services/motion_service.dart';
+import '../utils/route_movement_filter.dart';
 import 'auth_provider.dart';
 
 class TripProvider with ChangeNotifier {
   final TripService _tripService = TripService();
   final LocationService _locationService = LocationService();
+  final MotionService _motionService = MotionService();
+  final RouteMovementFilter _movementFilter = RouteMovementFilter();
   AuthProvider? _authProvider;
   
   List<TripLog> _trips = [];
@@ -30,10 +34,6 @@ class TripProvider with ChangeNotifier {
   String? _fuelBillUrl;
   String? _miscBillUrl;
 
-  // Stationary & Anti-Spider-Web Anchor
-  double? _stationaryAnchorLat;
-  double? _stationaryAnchorLng;
-
   // Persistence Key
   static const String _activeTripPrefsKey = 'persisted_active_trip_state';
   DateTime? _activeTripStartedAt;
@@ -49,7 +49,7 @@ class TripProvider with ChangeNotifier {
   double get liveDistance => _liveDistance;
   String get currentAddress => _currentAddress;
   int get currentWaypointsCount => _currentWaypoints.length;
-  List<Map<String, dynamic>> get currentWaypoints => _currentWaypoints;
+  List<Map<String, dynamic>> get currentWaypoints => List.unmodifiable(_currentWaypoints);
   double get fuelAmount => _fuelAmount;
   double get miscAmount => _miscAmount;
   String? get fuelBillUrl => _fuelBillUrl;
@@ -150,13 +150,11 @@ class TripProvider with ChangeNotifier {
           _currentWaypoints = List<Map<String, dynamic>>.from(
             (data['waypoints'] as List).map((w) => Map<String, dynamic>.from(w))
           );
-          if (_currentWaypoints.isNotEmpty) {
-            _stationaryAnchorLat = (_currentWaypoints.last['lat'] as num).toDouble();
-            _stationaryAnchorLng = (_currentWaypoints.last['lng'] as num).toDouble();
-          }
         }
 
         // Resume GPS Tracking seamlessly
+        _movementFilter.reset();
+        _movementFilter.reset();
         _startGpsTracker();
         _ensureActiveTripInList();
         notifyListeners();
@@ -169,114 +167,69 @@ class TripProvider with ChangeNotifier {
   }
 
   void _startGpsTracker() {
-    _locationService.startBackgroundTracking((Position pos, String mode, String? address) {
+    _motionService.startMonitoring();
+    _locationService.startBackgroundTracking((Position pos, String mode, String? address) async {
+      if (!_isTripActive) return;
+
       if (address != null && address.isNotEmpty) {
         _currentAddress = address;
       }
 
-      // 1. Accuracy Filter:
-      // In field conditions across Indian towns and highways, accept up to 160m.
-      if (pos.accuracy > 160.0) return;
+      final motion = await _motionService.getMotionSnapshot();
+      if (!_isTripActive) return;
 
-      final posTime = pos.timestamp;
-
-      // 2. Initial Anchor Point:
-      if (_currentWaypoints.isEmpty) {
-        _stationaryAnchorLat = pos.latitude;
-        _stationaryAnchorLng = pos.longitude;
-        _currentWaypoints.add({
-          'lat': pos.latitude,
-          'lng': pos.longitude,
-          'mode': mode,
-          if (address != null) 'address': address,
-          'timestamp': posTime.toIso8601String(),
-          'accuracy': pos.accuracy,
-          'speed': pos.speed,
-        });
-        _liveDistance = 0.0;
-        _ensureActiveTripInList();
-        _saveActiveTripLocally();
-        notifyListeners();
-        return;
-      }
-
-      _stationaryAnchorLat ??= (_currentWaypoints.first['lat'] as num).toDouble();
-      _stationaryAnchorLng ??= (_currentWaypoints.first['lng'] as num).toDouble();
-
-      final distFromAnchor = Geolocator.distanceBetween(
-        _stationaryAnchorLat!,
-        _stationaryAnchorLng!,
-        pos.latitude,
-        pos.longitude,
+      final sample = GpsSample(
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracy: pos.accuracy,
+        speedMps: pos.speed,
+        timestamp: pos.timestamp,
+        address: address,
       );
 
-      // 3. ANTI-STATIONARY DRIFT & ANTI-SPIDER-WEB:
-      // When agent is stationary (office desk, standing at home, speed < 1.2 m/s / 4.3 km/h)
-      // and within 45m of the stationary anchor, DO NOT accumulate road distance or lines!
-      final bool isStationary = (pos.speed < 1.2 && distFromAnchor < 45.0);
-      if (isStationary) {
-        if (_currentWaypoints.length == 1) {
-          _currentWaypoints[0]['lat'] = pos.latitude;
-          _currentWaypoints[0]['lng'] = pos.longitude;
-          _currentWaypoints[0]['accuracy'] = pos.accuracy;
+      final result = _movementFilter.evaluate(
+        sample: sample,
+        waypoints: _currentWaypoints,
+        motion: motion,
+      );
+
+      switch (result.decision) {
+        case MovementDecision.initialAnchor:
+          _currentWaypoints.addAll(result.addedWaypoints);
           _liveDistance = 0.0;
-        }
-        _ensureActiveTripInList();
-        _saveActiveTripLocally();
-        notifyListeners();
-        return;
-      }
+          _ensureActiveTripInList();
+          _saveActiveTripLocally();
+          notifyListeners();
+          break;
 
-      // 4. MOVING ROAD TRIP:
-      // Vehicle speed >= 1.2 m/s or agent has traveled beyond 45m stationary anchor
-      final last = _currentWaypoints.last;
-      final lastLat = (last['lat'] as num).toDouble();
-      final lastLng = (last['lng'] as num).toDouble();
+        case MovementDecision.refinedAnchor:
+          _ensureActiveTripInList();
+          _saveActiveTripLocally();
+          notifyListeners();
+          break;
 
-      final distFromLast = Geolocator.distanceBetween(
-        lastLat,
-        lastLng,
-        pos.latitude,
-        pos.longitude,
-      );
+        case MovementDecision.committed:
+          _liveDistance += result.addedKm;
+          _currentWaypoints.addAll(result.addedWaypoints);
+          _ensureActiveTripInList();
+          _saveActiveTripLocally();
+          notifyListeners();
 
-      DateTime lastTime = DateTime.tryParse(last['timestamp']?.toString() ?? '') ?? posTime;
-      final deltaSec = posTime.difference(lastTime).inSeconds.abs();
-      final bool hardwareSpeedValid = (pos.speed > 0 && pos.speed <= 45.0);
+          // Periodically sync waypoints to server every 10 waypoints
+          if (_isTripActive && _activeTripId != null && _currentWaypoints.length % 10 == 0) {
+            _syncActiveWaypointsToServer();
+          }
+          break;
 
-      // Sanity check against impossible jumps (> 162 km/h without hardware confirmation)
-      if (!hardwareSpeedValid && deltaSec > 0 && distFromLast > 150.0 && (distFromLast / deltaSec) > 45.0) {
-        debugPrint("TripProvider: rejected jump: $distFromLast m in $deltaSec s");
-        return;
-      }
-
-      // Record highway / road waypoint every 12+ meters
-      if (distFromLast >= 12.0) {
-        _stationaryAnchorLat = pos.latitude;
-        _stationaryAnchorLng = pos.longitude;
-        _liveDistance += (distFromLast / 1000.0);
-
-        final speedKmh = pos.speed * 3.6;
-        final roadMode = (speedKmh > 18 || distFromLast > 40) ? 'transit' : 'survey';
-
-        _currentWaypoints.add({
-          'lat': pos.latitude,
-          'lng': pos.longitude,
-          'mode': roadMode,
-          if (address != null) 'address': address,
-          'timestamp': posTime.toIso8601String(),
-          'accuracy': pos.accuracy,
-          'speed': pos.speed,
-        });
-
-        _ensureActiveTripInList();
-        _saveActiveTripLocally();
-        notifyListeners();
-
-        // Periodically sync waypoints to server every 10 waypoints
-        if (_isTripActive && _activeTripId != null && _currentWaypoints.length % 10 == 0) {
-          _syncActiveWaypointsToServer();
-        }
+        case MovementDecision.candidatePending:
+        case MovementDecision.rejectedStationary:
+        case MovementDecision.rejectedPoorAccuracy:
+        case MovementDecision.rejectedGlitch:
+          if (address != null && address.isNotEmpty) {
+            _saveActiveTripLocally();
+            notifyListeners();
+          }
+          break;
       }
     });
   }
@@ -536,6 +489,7 @@ class TripProvider with ChangeNotifier {
             _miscRemarks = serverActiveTrip.miscRemarks;
           }
         }
+        _movementFilter.reset();
         _startGpsTracker();
         await _saveActiveTripLocally();
       }
@@ -557,11 +511,11 @@ class TripProvider with ChangeNotifier {
     try {
       final tripIdToAbandon = _activeTripId;
       _locationService.stopTracking();
+      _motionService.stopMonitoring();
+      _movementFilter.reset();
       _isTripActive = false;
       _activeTripId = null;
       _activeTripStartedAt = null;
-      _stationaryAnchorLat = null;
-      _stationaryAnchorLng = null;
       _currentWaypoints = [];
       _liveDistance = 0.0;
       _currentAddress = 'Locating...';
@@ -608,8 +562,7 @@ class TripProvider with ChangeNotifier {
       _miscRemarks = '';
       _fuelBillUrl = null;
       _miscBillUrl = null;
-      _stationaryAnchorLat = null;
-      _stationaryAnchorLng = null;
+      _movementFilter.reset();
       _currentWaypoints = [];
       _liveDistance = 0.0;
       _currentAddress = 'Locating...';
@@ -622,8 +575,6 @@ class TripProvider with ChangeNotifier {
       // Immediately capture start GPS coordinates
       Position? startPos = await _locationService.getCurrentPositionSafe();
       if (startPos != null) {
-        _stationaryAnchorLat = startPos.latitude;
-        _stationaryAnchorLng = startPos.longitude;
         _currentWaypoints.add({
           'lat': startPos.latitude,
           'lng': startPos.longitude,
@@ -675,18 +626,37 @@ class TripProvider with ChangeNotifier {
     notifyListeners();
     try {
       // Capture end GPS coordinate before stopping tracking
+      final motion = await _motionService.getMotionSnapshot();
       Position? endPos = await _locationService.getCurrentPositionSafe();
       if (endPos != null) {
-        _currentWaypoints.add({
-          'lat': endPos.latitude,
-          'lng': endPos.longitude,
-          'mode': 'end',
-          'timestamp': endPos.timestamp.toIso8601String(),
-          'accuracy': endPos.accuracy,
-          'speed': endPos.speed,
-        });
+        bool appendEnd = true;
+        if (_currentWaypoints.isNotEmpty) {
+          final last = _currentWaypoints.last;
+          final dist = RouteMovementFilter.distanceMeters(
+            (last['lat'] as num).toDouble(),
+            (last['lng'] as num).toDouble(),
+            endPos.latitude,
+            endPos.longitude,
+          );
+          // Avoid adding an indoor stationary drift jump right on End Shift tap
+          if (dist < 15.0 || (motion.isPhysicallyStill && dist < 120.0) || (dist < 120.0 && endPos.accuracy > 45.0)) {
+            appendEnd = false;
+          }
+        }
+        if (appendEnd) {
+          _currentWaypoints.add({
+            'lat': endPos.latitude,
+            'lng': endPos.longitude,
+            'mode': 'end',
+            'timestamp': endPos.timestamp.toIso8601String(),
+            'accuracy': endPos.accuracy,
+            'speed': endPos.speed,
+          });
+        }
       }
       _locationService.stopTracking();
+      _motionService.stopMonitoring();
+      _movementFilter.reset();
 
       _justEndedTripId = _activeTripId;
 
@@ -700,8 +670,10 @@ class TripProvider with ChangeNotifier {
         'end_odometer_image_url': imageUrl,
         'end_capture_timestamp': DateTime.now().toIso8601String(),
         'waypoints': _currentWaypoints,
-        if (endPos != null) 'end_lat': endPos.latitude,
-        if (endPos != null) 'end_lng': endPos.longitude,
+        if (_currentWaypoints.isNotEmpty) 'end_lat': _currentWaypoints.last['lat'],
+        if (_currentWaypoints.isNotEmpty) 'end_lng': _currentWaypoints.last['lng'],
+        if (endPos != null && _currentWaypoints.isEmpty) 'end_lat': endPos.latitude,
+        if (endPos != null && _currentWaypoints.isEmpty) 'end_lng': endPos.longitude,
         if (_currentWaypoints.isNotEmpty) 'start_lat': _currentWaypoints.first['lat'],
         if (_currentWaypoints.isNotEmpty) 'start_lng': _currentWaypoints.first['lng'],
         'fuel_amount': _fuelAmount,
@@ -714,8 +686,6 @@ class TripProvider with ChangeNotifier {
       // Mark trip inactive locally FIRST to guarantee UI never resurrects it
       _isTripActive = false;
       _activeTripStartedAt = null;
-      _stationaryAnchorLat = null;
-      _stationaryAnchorLng = null;
       await _saveActiveTripLocally();
 
       final completedTrip = await _tripService.saveTrip(payload);
@@ -742,8 +712,6 @@ class TripProvider with ChangeNotifier {
       debugPrint("endTrip error: $e");
       _isTripActive = false;
       _activeTripStartedAt = null;
-      _stationaryAnchorLat = null;
-      _stationaryAnchorLng = null;
       await _saveActiveTripLocally();
       _isLoading = false;
       notifyListeners();

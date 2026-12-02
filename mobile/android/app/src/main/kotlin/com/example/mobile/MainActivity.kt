@@ -1,9 +1,14 @@
 package com.example.mobile
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import com.google.android.gms.common.api.ResolvableApiException
@@ -14,11 +19,26 @@ import com.google.android.gms.location.Priority
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.sqrt
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterActivity(), SensorEventListener {
     private val CHANNEL = "com.dhanpurna.fuelapp/system"
     private val REQUEST_CHECK_SETTINGS = 1001
     private var pendingGpsResult: MethodChannel.Result? = null
+
+    // Hardware Motion Detector State (Table vs Walking/Riding detection)
+    private var sensorManager: SensorManager? = null
+    private var accelSensor: Sensor? = null
+    private var stepSensor: Sensor? = null
+    private var isMotionListening = false
+
+    private val gravity = FloatArray(3)
+    private var warmupSamples = 0
+    private var lastSensorEventMs: Long = 0L
+    private var lastMotionSpikeMs: Long = 0L
+    private var lastConfirmedMotionMs: Long = 0L
+    private var consecutiveSpikeCount = 0
+    private val recentStepTimestamps = ArrayDeque<Long>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +46,17 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "ensureGpsEnabled" -> {
                     promptEnableGps(result)
+                }
+                "startMotionSensor" -> {
+                    startMotionMonitoring()
+                    result.success(true)
+                }
+                "stopMotionSensor" -> {
+                    stopMotionMonitoring()
+                    result.success(true)
+                }
+                "getMotionState" -> {
+                    result.success(buildMotionStateMap())
                 }
                 "getAppVersion" -> {
                     try {
@@ -69,6 +100,112 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun startMotionMonitoring() {
+        if (isMotionListening) return
+        val sm = applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        sensorManager = sm
+        accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        stepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+
+        warmupSamples = 0
+        consecutiveSpikeCount = 0
+        gravity[0] = 0f
+        gravity[1] = 0f
+        gravity[2] = 0f
+
+        accelSensor?.let {
+            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            isMotionListening = true
+        }
+        stepSensor?.let {
+            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    private fun stopMotionMonitoring() {
+        if (!isMotionListening) return
+        try {
+            sensorManager?.unregisterListener(this)
+        } catch (_: Exception) {}
+        isMotionListening = false
+        recentStepTimestamps.clear()
+    }
+
+    private fun buildMotionStateMap(): Map<String, Any> {
+        val now = System.currentTimeMillis()
+        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 15000L
+        val secondsSinceMotion = if (lastConfirmedMotionMs > 0L) {
+            ((now - lastConfirmedMotionMs) / 1000L).toInt()
+        } else {
+            9999
+        }
+
+        while (recentStepTimestamps.isNotEmpty() && (now - recentStepTimestamps.first()) > 20000L) {
+            recentStepTimestamps.removeFirst()
+        }
+
+        return mapOf(
+            "sensorActive" to sensorFresh,
+            "secondsSinceMotion" to secondsSinceMotion,
+            "recentSteps" to recentStepTimestamps.size
+        )
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event == null) return
+        val now = System.currentTimeMillis()
+
+        if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
+            lastSensorEventMs = now
+            recentStepTimestamps.addLast(now)
+            lastConfirmedMotionMs = now
+            return
+        }
+
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            lastSensorEventMs = now
+            val alpha = 0.8f
+            if (warmupSamples == 0) {
+                gravity[0] = event.values[0]
+                gravity[1] = event.values[1]
+                gravity[2] = event.values[2]
+            } else {
+                gravity[0] = alpha * gravity[0] + (1f - alpha) * event.values[0]
+                gravity[1] = alpha * gravity[1] + (1f - alpha) * event.values[1]
+                gravity[2] = alpha * gravity[2] + (1f - alpha) * event.values[2]
+            }
+            warmupSamples++
+            if (warmupSamples <= 6) return
+
+            val lx = event.values[0] - gravity[0]
+            val ly = event.values[1] - gravity[1]
+            val lz = event.values[2] - gravity[2]
+            val linearMag = sqrt((lx * lx + ly * ly + lz * lz).toDouble())
+
+            // On a stationary table, linearMag is < 0.15 m/s^2.
+            // Walking or vehicle vibration repeatedly exceeds 0.45 m/s^2.
+            // Require >= 2 spikes within 3 seconds to ignore a single tap on the table.
+            if (linearMag > 0.45) {
+                if (now - lastMotionSpikeMs < 3000L) {
+                    consecutiveSpikeCount++
+                } else {
+                    consecutiveSpikeCount = 1
+                }
+                lastMotionSpikeMs = now
+                if (consecutiveSpikeCount >= 2 || linearMag > 1.2) {
+                    lastConfirmedMotionMs = now
+                }
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onDestroy() {
+        stopMotionMonitoring()
+        super.onDestroy()
     }
 
     private fun promptEnableGps(result: MethodChannel.Result) {

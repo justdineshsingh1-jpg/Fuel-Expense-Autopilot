@@ -36,7 +36,7 @@ class LocationService {
           desiredAccuracy: LocationAccuracy.high,
           timeLimit: const Duration(seconds: 6),
         );
-        if (initialPos.accuracy <= 160.0) {
+        if (initialPos.accuracy <= 120.0) {
           _processLocation(initialPos, onLocationUpdate, isInitial: true);
         }
       } catch (_) {
@@ -44,7 +44,7 @@ class LocationService {
           final lastKnown = await Geolocator.getLastKnownPosition();
           if (lastKnown != null) {
             final ageInSec = DateTime.now().difference(lastKnown.timestamp).inSeconds.abs();
-            if (ageInSec < 120 && lastKnown.accuracy <= 100.0) {
+            if (ageInSec < 60 && lastKnown.accuracy <= 50.0) {
               _processLocation(lastKnown, onLocationUpdate, isInitial: true);
             }
           }
@@ -64,7 +64,7 @@ class LocationService {
             desiredAccuracy: LocationAccuracy.high,
             timeLimit: const Duration(seconds: 6),
           );
-          if (p.accuracy <= 160.0) {
+          if (p.accuracy <= 120.0) {
             _processLocation(p, onLocationUpdate);
           }
         } catch (_) {}
@@ -105,9 +105,8 @@ class LocationService {
 
   void _processLocation(Position pos, Function(Position, String, String?) onLocationUpdate, {bool isInitial = false}) {
     // 1. Hardware Accuracy Filter:
-    // Outdoor mobile accuracy in pocket/pouch or rural highway is typically up to 160m.
-    // Discard only cell-tower triangulation spikes (> 160m).
-    final maxAllowedAccuracy = isInitial ? 160.0 : 160.0;
+    // Discard noisy triangulation spikes (> 120m). Detailed walk/stationary checks run in RouteMovementFilter.
+    const maxAllowedAccuracy = 120.0;
     if (pos.accuracy > maxAllowedAccuracy) return;
 
     final posTime = pos.timestamp;
@@ -182,14 +181,14 @@ class LocationService {
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 6),
       );
-      if (pos.accuracy <= 160.0) return pos;
+      if (pos.accuracy <= 100.0) return pos;
     } catch (_) {}
 
     try {
       final lastKnown = await Geolocator.getLastKnownPosition();
       if (lastKnown != null) {
         final ageInSec = DateTime.now().difference(lastKnown.timestamp).inSeconds.abs();
-        if (ageInSec < 120 && lastKnown.accuracy <= 120.0) {
+        if (ageInSec < 60 && lastKnown.accuracy <= 50.0) {
           return lastKnown;
         }
       }

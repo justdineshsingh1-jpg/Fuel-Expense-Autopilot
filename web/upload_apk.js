@@ -59,7 +59,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Automatic GPS disabled prompt with native one-tap Turn On, live OTA update progress & auto-install popup, and background route stability fixes.',
+        releaseNotes: 'Precision Table & Closed-Building Anti-Drift Filter (zero fake KM when stationary for 1-7 hours, accurate 10-20m walk & highway tracking), live map sync, GPS prompt & OTA updates.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

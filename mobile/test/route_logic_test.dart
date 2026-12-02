@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:fuel_expense_autopilot/services/motion_service.dart';
+import 'package:fuel_expense_autopilot/utils/route_movement_filter.dart';
 
 void main() {
   group('Route GPS and Distance Calculations', () {
@@ -120,6 +122,206 @@ void main() {
 
       expect(dist, greaterThan(50.0));
       expect(hasLeftAnchor, isTrue); // Road trip successfully begins
+    });
+  });
+
+  group('RouteMovementFilter - Stationary Table vs Real Walk & Highway', () {
+    test('Phone motionless on table for 4 hours records 0.00 KM despite indoor GPS drift', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 2, 10, 0, 0);
+
+      // Motionless on desk (accelerometer active, no movement for minutes/hours)
+      const tableStill = MotionSnapshot(sensorActive: true, secondsSinceMotion: 180, recentSteps: 0);
+
+      // Start pin at Century Plaza Guwahati (26.1362, 91.7924)
+      final r0 = filter.evaluate(
+        sample: GpsSample(lat: 26.136200, lng: 91.792400, accuracy: 18.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: tableStill,
+      );
+      waypoints.addAll(r0.addedWaypoints);
+      totalKm += r0.addedKm;
+
+      // Simulate 4 hours of noisy indoor drift jumping 40m - 95m every 10 minutes
+      final bounces = [
+        (26.136650, 91.792950, 55.0), // ~70m NE
+        (26.135600, 91.792850, 48.0), // ~80m SE (triangle bounce!)
+        (26.136220, 91.792410, 22.0), // back to desk
+        (26.136900, 91.792100, 75.0), // ~85m NW
+        (26.136190, 91.792390, 19.0), // back to desk
+      ];
+
+      for (final b in bounces) {
+        t = t.add(const Duration(minutes: 45));
+        final res = filter.evaluate(
+          sample: GpsSample(lat: b.$1, lng: b.$2, accuracy: b.$3, speedMps: 0.2, timestamp: t),
+          waypoints: waypoints,
+          motion: tableStill,
+        );
+        waypoints.addAll(res.addedWaypoints);
+        totalKm += res.addedKm;
+      }
+
+      expect(totalKm, equals(0.0));
+      expect(waypoints.length, equals(1));
+    });
+
+    test('Triangle zigzag GPS glitch without sensor still records 0.00 KM (hysteresis + accuracy check)', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 2, 11, 0, 0);
+
+      // Sensor asleep / unavailable inside closed building
+      const sensorAsleep = MotionSnapshot.unavailable;
+
+      final r0 = filter.evaluate(
+        sample: GpsSample(lat: 26.136200, lng: 91.792400, accuracy: 15.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: sensorAsleep,
+      );
+      waypoints.addAll(r0.addedWaypoints);
+
+      // Jump 1: +55m East with crisp-ish accuracy (goes pending)
+      t = t.add(const Duration(seconds: 12));
+      final r1 = filter.evaluate(
+        sample: GpsSample(lat: 26.136200, lng: 91.792950, accuracy: 25.0, speedMps: 0.3, timestamp: t),
+        waypoints: waypoints,
+        motion: sensorAsleep,
+      );
+      waypoints.addAll(r1.addedWaypoints);
+      totalKm += r1.addedKm;
+
+      // Jump 2: Swings across start to +70m SW (wild zigzag oscillation -> rejected, not committed!)
+      t = t.add(const Duration(seconds: 12));
+      final r2 = filter.evaluate(
+        sample: GpsSample(lat: 26.135650, lng: 91.792100, accuracy: 26.0, speedMps: 0.1, timestamp: t),
+        waypoints: waypoints,
+        motion: sensorAsleep,
+      );
+      waypoints.addAll(r2.addedWaypoints);
+      totalKm += r2.addedKm;
+
+      // Jump 3: Snaps back to start point
+      t = t.add(const Duration(seconds: 12));
+      final r3 = filter.evaluate(
+        sample: GpsSample(lat: 26.136210, lng: 91.792405, accuracy: 16.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: sensorAsleep,
+      );
+      waypoints.addAll(r3.addedWaypoints);
+      totalKm += r3.addedKm;
+
+      expect(totalKm, equals(0.0));
+      expect(waypoints.length, equals(1));
+    });
+
+    test('Person walking 18 meters outdoors with real motion records movement accurately', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 2, 12, 0, 0);
+
+      const walkingMotion = MotionSnapshot(sensorActive: true, secondsSinceMotion: 1, recentSteps: 14);
+
+      // Start outdoors
+      final r0 = filter.evaluate(
+        sample: GpsSample(lat: 26.136200, lng: 91.792400, accuracy: 8.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: walkingMotion,
+      );
+      waypoints.addAll(r0.addedWaypoints);
+
+      // Walk ~18m North (0.000162 deg lat ~ 18m)
+      t = t.add(const Duration(seconds: 12));
+      final r1 = filter.evaluate(
+        sample: GpsSample(lat: 26.136362, lng: 91.792400, accuracy: 10.0, speedMps: 1.4, timestamp: t),
+        waypoints: waypoints,
+        motion: walkingMotion,
+      );
+      waypoints.addAll(r1.addedWaypoints);
+      totalKm += r1.addedKm;
+      expect(r1.decision, equals(MovementDecision.candidatePending));
+
+      // Next fix confirms agent stayed ~18-20m away from start
+      t = t.add(const Duration(seconds: 8));
+      final r2 = filter.evaluate(
+        sample: GpsSample(lat: 26.136370, lng: 91.792405, accuracy: 9.0, speedMps: 0.2, timestamp: t),
+        waypoints: waypoints,
+        motion: walkingMotion,
+      );
+      waypoints.addAll(r2.addedWaypoints);
+      totalKm += r2.addedKm;
+
+      expect(r2.decision, equals(MovementDecision.committed));
+      expect(totalKm, greaterThan(0.015));
+      expect(totalKm, lessThan(0.025));
+      expect(waypoints.length, equals(2));
+    });
+
+    test('Mid-shift 3-hour stop in closed building adds 0.00 KM then resumes highway tracking cleanly', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 2, 10, 0, 0);
+
+      const activeRide = MotionSnapshot(sensorActive: true, secondsSinceMotion: 1, recentSteps: 0);
+      const buildingStop = MotionSnapshot(sensorActive: true, secondsSinceMotion: 1200, recentSteps: 0);
+
+      // Start
+      waypoints.addAll(filter.evaluate(
+        sample: GpsSample(lat: 27.488600, lng: 95.356800, accuracy: 10.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: activeRide,
+      ).addedWaypoints);
+
+      // Drive 500m on bike (speed 10 m/s = 36 km/h)
+      t = t.add(const Duration(seconds: 50));
+      final ride1 = filter.evaluate(
+        sample: GpsSample(lat: 27.493100, lng: 95.356800, accuracy: 12.0, speedMps: 10.0, timestamp: t),
+        waypoints: waypoints,
+        motion: activeRide,
+      );
+      waypoints.addAll(ride1.addedWaypoints);
+      totalKm += ride1.addedKm;
+      final kmBeforeStop = totalKm;
+      expect(kmBeforeStop, closeTo(0.50, 0.05));
+
+      // Stop inside closed building for 3 hours with indoor cell/GPS drift
+      for (int i = 0; i < 6; i++) {
+        t = t.add(const Duration(minutes: 30));
+        final drift = filter.evaluate(
+          sample: GpsSample(
+            lat: 27.493100 + (i % 2 == 0 ? 0.0005 : -0.0004),
+            lng: 95.356800 + (i % 2 == 0 ? 0.0004 : -0.0005),
+            accuracy: 65.0,
+            speedMps: 0.0,
+            timestamp: t,
+          ),
+          waypoints: waypoints,
+          motion: buildingStop,
+        );
+        waypoints.addAll(drift.addedWaypoints);
+        totalKm += drift.addedKm;
+      }
+
+      // Distance MUST remain frozen during 3-hour building stop
+      expect(totalKm, equals(kmBeforeStop));
+
+      // Resume riding 500m further on highway
+      t = t.add(const Duration(seconds: 50));
+      final ride2 = filter.evaluate(
+        sample: GpsSample(lat: 27.497600, lng: 95.356800, accuracy: 14.0, speedMps: 11.0, timestamp: t),
+        waypoints: waypoints,
+        motion: activeRide,
+      );
+      waypoints.addAll(ride2.addedWaypoints);
+      totalKm += ride2.addedKm;
+
+      expect(totalKm, closeTo(1.00, 0.08));
+      expect(waypoints.length, equals(3));
     });
   });
 }

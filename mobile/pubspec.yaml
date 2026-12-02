@@ -1,7 +1,7 @@
 name: fuel_expense_autopilot
 description: Zero-cost field executive fuel expense automation
 publish_to: 'none'
-version: 1.0.7+8
+version: 1.0.8+9
 
 environment:
   sdk: '>=3.5.4 <4.0.0'
