@@ -1,2 +1,4 @@
 -dontwarn com.google.mlkit.**
 -keep class com.google.mlkit.** { *; }
+-keep class sk.fourq.otaupdate.** { *; }
+-keep class com.example.mobile.** { *; }

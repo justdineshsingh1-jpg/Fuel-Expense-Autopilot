@@ -59,7 +59,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Over-the-air updates, pocket background GPS auto-tracking, real-time highway sync, anti-drift fixes, and bill re-upload.',
+        releaseNotes: 'Automatic GPS disabled prompt with native one-tap Turn On, live OTA update progress & auto-install popup, and background route stability fixes.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

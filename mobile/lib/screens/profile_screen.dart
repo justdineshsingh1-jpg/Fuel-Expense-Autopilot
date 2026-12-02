@@ -18,8 +18,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       Provider.of<TripProvider>(context, listen: false).loadTrips();
+      await AppUpdateService.ensureLoadedVersion();
+      if (mounted) setState(() {});
     });
   }
 
@@ -325,7 +327,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     title: const Text('Check for Updates (OTA)', style: TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: const Text('Over-the-air app updates'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => AppUpdateService.checkAndPromptUpdate(context, showNoUpdateNotice: true),
+                    onTap: () => AppUpdateService.checkAndPromptUpdate(context, showNoUpdateNotice: true, forceCheck: true),
                   ),
                 ],
               ),
@@ -345,10 +347,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            const Center(
+            Center(
               child: Text(
                 'Version ${AppUpdateService.currentVersionName} (Build ${AppUpdateService.currentBuildNumber})',
-                style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold),
+                style: const TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold),
               ),
             ),
           ],

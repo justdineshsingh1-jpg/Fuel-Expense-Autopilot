@@ -8,9 +8,11 @@ import '../widgets/status_badge.dart';
 import '../widgets/photo_thumbnail.dart';
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
+import 'dart:async';
 import 'dart:io';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:permission_handler/permission_handler.dart' hide ServiceStatus;
 import '../services/app_update_service.dart';
+import '../services/gps_prompt_service.dart';
 import '../widgets/route_map_widget.dart';
 import 'trip_history_screen.dart';
 import 'trip_detail_screen.dart';
@@ -23,7 +25,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _odometerController = TextEditingController();
   final TextEditingController _expenseAmountController = TextEditingController();
   final TextEditingController _expenseRemarksController = TextEditingController();
@@ -39,17 +41,83 @@ class _HomeScreenState extends State<HomeScreen> {
   ];
 
   bool _hasLocationAlways = true;
+  bool _isGpsEnabled = true;
+  StreamSubscription<ServiceStatus>? _gpsStatusSubscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     PermissionUtils.requestAllPermissions();
     _checkLocationAlwaysPermission();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _listenToGpsServiceStatus();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       _checkRecoveredCameraData();
       Provider.of<TripProvider>(context, listen: false).loadTrips();
-      AppUpdateService.checkAndPromptUpdate(context);
+      await _checkGpsStatusAndPrompt();
+      if (mounted) {
+        AppUpdateService.checkAndPromptUpdate(context, forceCheck: true);
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _gpsStatusSubscription?.cancel();
+    _odometerController.dispose();
+    _expenseAmountController.dispose();
+    _expenseRemarksController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkLocationAlwaysPermission();
+      _checkGpsStatusAndPrompt();
+      if (mounted) {
+        AppUpdateService.checkAndPromptUpdate(context);
+      }
+    }
+  }
+
+  void _listenToGpsServiceStatus() {
+    _gpsStatusSubscription?.cancel();
+    _gpsStatusSubscription = Geolocator.getServiceStatusStream().listen((ServiceStatus status) {
+      final enabled = status == ServiceStatus.enabled;
+      if (mounted) {
+        setState(() {
+          _isGpsEnabled = enabled;
+        });
+        if (!enabled) {
+          GpsPromptService.ensureGpsWithPrompt(context);
+        }
+      }
+    });
+  }
+
+  Future<void> _checkGpsStatusAndPrompt({bool mandatory = false}) async {
+    try {
+      final currentlyOn = await Geolocator.isLocationServiceEnabled();
+      if (mounted) {
+        setState(() {
+          _isGpsEnabled = currentlyOn;
+        });
+      }
+      if (!currentlyOn && mounted) {
+        final turnedOn = await GpsPromptService.ensureGpsWithPrompt(
+          context,
+          mandatory: mandatory,
+        );
+        if (mounted) {
+          setState(() {
+            _isGpsEnabled = turnedOn;
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkLocationAlwaysPermission() async {
@@ -177,17 +245,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
                           modalSetState(() { isStarting = true; });
 
-                          // Ensure GPS is enabled on the device
-                          final isGpsOn = await Geolocator.isLocationServiceEnabled();
+                          // Ensure GPS is enabled on the device (shows clear prompt + native Play Services Turn On dialog)
+                          final isGpsOn = await GpsPromptService.ensureGpsWithPrompt(ctx, mandatory: true);
+                          if (mounted) {
+                            setState(() {
+                              _isGpsEnabled = isGpsOn;
+                            });
+                          }
                           if (!isGpsOn) {
-                            await Geolocator.openLocationSettings();
                             if (ctx.mounted) {
                               modalSetState(() { isStarting = false; });
                             }
-                            messenger.showSnackBar(const SnackBar(
-                              content: Text('Please enable GPS / Location on your phone to track your travel.'),
-                              backgroundColor: Colors.orange,
-                            ));
                             return;
                           }
 
@@ -873,6 +941,10 @@ class _HomeScreenState extends State<HomeScreen> {
       body: RefreshIndicator(
         onRefresh: () async {
           await Provider.of<TripProvider>(context, listen: false).loadTrips();
+          await _checkGpsStatusAndPrompt();
+          if (context.mounted) {
+            AppUpdateService.checkAndPromptUpdate(context, forceCheck: true);
+          }
         },
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -880,6 +952,39 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // GPS Disabled Warning Banner
+              if (!_isGpsEnabled)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.red.shade400),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.location_off_rounded, color: Colors.red, size: 28),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('GPS Location is Disabled', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF991B1B))),
+                            SizedBox(height: 2),
+                            Text('Your GPS location is turned off. Please enable GPS to track your trip route.', style: TextStyle(fontSize: 11, color: Colors.black87)),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _checkGpsStatusAndPrompt(mandatory: true),
+                        child: const Text('Enable GPS', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                      ),
+                    ],
+                  ),
+                ),
+
               // Background Location Warning Banner
               if (!_hasLocationAlways)
                 Container(

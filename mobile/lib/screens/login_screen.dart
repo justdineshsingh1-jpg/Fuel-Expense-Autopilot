@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/auth_provider.dart';
+import '../services/app_update_service.dart';
+import '../services/gps_prompt_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -13,6 +15,17 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _empCodeController = TextEditingController();
   final _passwordController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await GpsPromptService.ensureGpsWithPrompt(context);
+      if (mounted) {
+        AppUpdateService.checkAndPromptUpdate(context, forceCheck: true);
+      }
+    });
+  }
 
   Future<void> _login() async {
     if (_formKey.currentState!.validate()) {
