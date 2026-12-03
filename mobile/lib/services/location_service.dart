@@ -17,7 +17,11 @@ class LocationService {
   }
 
   /// Starts the sticky native Android Foreground Service (~5 MB RAM, survives app close / Recents swipe).
-  Future<bool> startPersistentTrackingService({Position? seedStartPos}) async {
+  Future<bool> startPersistentTrackingService({
+    Position? seedStartPos,
+    String? userId,
+    String? tripId,
+  }) async {
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
@@ -33,11 +37,23 @@ class LocationService {
         await seedStartWaypoint(seedStartPos);
       }
 
-      final bool? started = await _channel.invokeMethod<bool>('startBackgroundService');
+      final bool? started = await _channel.invokeMethod<bool>('startBackgroundService', {
+        'userId': userId ?? '',
+        'tripId': tripId ?? '',
+      });
       return started == true;
     } catch (e) {
       debugPrint('startPersistentTrackingService error: $e');
       return false;
+    }
+  }
+
+  Future<bool> isNetworkAvailable() async {
+    try {
+      final bool? online = await _channel.invokeMethod<bool>('isNetworkAvailable');
+      return online ?? true;
+    } catch (_) {
+      return true;
     }
   }
 

@@ -36,6 +36,7 @@ class TripProvider with ChangeNotifier {
 
   StreamSubscription<dynamic>? _waypointSub;
   int _lastSyncedServerCount = 0;
+  bool _isOnline = true;
 
   // Persistence Key (stores lightweight shift metadata ONLY; waypoints live in native active_route.jsonl)
   static const String _activeTripPrefsKey = 'persisted_active_trip_state';
@@ -58,6 +59,7 @@ class TripProvider with ChangeNotifier {
   String? get fuelBillUrl => _fuelBillUrl;
   String? get miscBillUrl => _miscBillUrl;
   String get miscRemarks => _miscRemarks;
+  bool get isOnline => _isOnline;
 
   // Check if active trip is stale (from yesterday or >16 hours old)
   bool get isActiveTripStale {
@@ -197,10 +199,28 @@ class TripProvider with ChangeNotifier {
   }
 
   Future<void> _startNativeTrackingLoop({Position? seedStartPos}) async {
-    await _locationService.startPersistentTrackingService(seedStartPos: seedStartPos);
+    await _locationService.startPersistentTrackingService(
+      seedStartPos: seedStartPos,
+      userId: _authProvider?.user?.id,
+      tripId: _activeTripId,
+    );
+    _isOnline = await _locationService.isNetworkAvailable();
     await _waypointSub?.cancel();
     _waypointSub = _locationService.waypointEvents.listen(
-      (_) => syncNativeWaypoints(),
+      (event) {
+        if (event is Map && event['type'] == 'network') {
+          final online = event['isOnline'] == true;
+          if (_isOnline != online) {
+            _isOnline = online;
+            notifyListeners();
+          }
+          if (online) {
+            loadTrips();
+          }
+        } else {
+          syncNativeWaypoints();
+        }
+      },
       onError: (err) => debugPrint('Waypoint event error: $err'),
     );
     await syncNativeWaypoints();
@@ -643,6 +663,11 @@ class TripProvider with ChangeNotifier {
       final activeTrip = await _tripService.saveTrip(payload);
       if (activeTrip.id != null && !activeTrip.id!.startsWith('offline_')) {
         _activeTripId = activeTrip.id;
+        // Update native service prefs with real backend trip UUID for live heartbeat monitoring
+        await _locationService.startPersistentTrackingService(
+          userId: _authProvider?.user?.id,
+          tripId: _activeTripId,
+        );
         await _saveActiveTripLocally();
       }
 

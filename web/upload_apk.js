@@ -59,7 +59,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Crash-Proof & App-Close-Proof Route Recording (~5MB low-memory sticky Android foreground service survives app closure/swipe away), memory cache optimization, anti-drift & OTA fixes.',
+        releaseNotes: 'Automatic Offline & App-Closed Notifications for both Agent App and Admin Panel, live Admin heartbeat monitoring, crash-proof background GPS & anti-drift fixes.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

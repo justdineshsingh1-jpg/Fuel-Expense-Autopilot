@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.IntentSender
 import android.content.pm.PackageInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -51,7 +53,13 @@ class MainActivity : FlutterActivity() {
                 "ensureGpsEnabled" -> {
                     promptEnableGps(result)
                 }
+                "isNetworkAvailable" -> {
+                    result.success(checkNetworkAvailable())
+                }
                 "startBackgroundService" -> {
+                    val userId = call.argument<String>("userId")
+                    val tripId = call.argument<String>("tripId")
+                    TrackerEngine.setUserAndTrip(applicationContext, userId, tripId)
                     TrackerEngine.setActive(applicationContext, true)
                     val svcIntent = Intent(applicationContext, PersistentLocationService::class.java).apply {
                         action = PersistentLocationService.ACTION_START
@@ -144,15 +152,35 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun checkNetworkAvailable(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun registerWaypointBroadcast() {
         if (waypointReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                waypointSink?.success(System.currentTimeMillis())
+                if (intent?.action == PersistentLocationService.ACTION_NETWORK_STATUS) {
+                    val online = intent.getBooleanExtra("isOnline", true)
+                    waypointSink?.success(mapOf("type" to "network", "isOnline" to online))
+                } else {
+                    waypointSink?.success(mapOf("type" to "waypoint", "ts" to System.currentTimeMillis()))
+                }
             }
         }
         waypointReceiver = receiver
-        val filter = IntentFilter(PersistentLocationService.ACTION_WAYPOINT_ADDED)
+        val filter = IntentFilter().apply {
+            addAction(PersistentLocationService.ACTION_WAYPOINT_ADDED)
+            addAction(PersistentLocationService.ACTION_NETWORK_STATUS)
+        }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 

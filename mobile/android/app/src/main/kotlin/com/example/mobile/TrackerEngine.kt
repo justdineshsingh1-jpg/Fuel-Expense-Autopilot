@@ -9,10 +9,14 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.FileReader
 import java.io.FileWriter
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Executors
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -22,12 +26,14 @@ import kotlin.math.sqrt
 /**
  * Ultra-lightweight persistent state & GPS movement filter shared by PersistentLocationService
  * and MainActivity. Keeps RAM tiny (~a few KB) by persisting confirmed waypoints in an
- * append-only NDJSON file (`active_route.jsonl`) rather than rewriting full JSON blobs.
+ * append-only NDJSON file (`active_route.jsonl`) and alerts in `pending_alerts.jsonl`.
  */
 object TrackerEngine {
     private const val TAG = "TrackerEngine"
     private const val PREFS_NAME = "fuel_tracker_native_state"
     private const val KEY_IS_ACTIVE = "is_active"
+    private const val KEY_USER_ID = "user_id"
+    private const val KEY_TRIP_ID = "trip_id"
     private const val KEY_LAST_LAT = "last_lat"
     private const val KEY_LAST_LNG = "last_lng"
     private const val KEY_LAST_ACC = "last_acc"
@@ -35,8 +41,12 @@ object TrackerEngine {
     private const val KEY_HAS_LAST = "has_last"
     private const val KEY_COUNT = "waypoint_count"
     private const val TRACK_FILE_NAME = "active_route.jsonl"
+    private const val ALERTS_FILE_NAME = "pending_alerts.jsonl"
+    private const val ALERTS_API_URL = "https://fuel-expense-autopilot.vercel.app/api/agent-alerts"
 
     private val lock = Any()
+    private val alertLock = Any()
+    private val networkExecutor = Executors.newSingleThreadExecutor()
 
     // In-memory motion tracking state updated by Accelerometer / StepDetector
     @Volatile var isMotionListening: Boolean = false
@@ -47,7 +57,6 @@ object TrackerEngine {
     @Volatile var consecutiveSpikeCount: Int = 0
     private val recentStepTimestamps = ArrayDeque<Long>()
 
-    // 2-Fix confirmation candidate (single tiny object in RAM)
     private data class CandidateFix(
         val lat: Double,
         val lng: Double,
@@ -60,6 +69,14 @@ object TrackerEngine {
     fun setActive(context: Context, active: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_IS_ACTIVE, active).apply()
+    }
+
+    fun setUserAndTrip(context: Context, userId: String?, tripId: String?) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        if (!userId.isNullOrEmpty()) editor.putString(KEY_USER_ID, userId)
+        if (!tripId.isNullOrEmpty()) editor.putString(KEY_TRIP_ID, tripId)
+        editor.apply()
     }
 
     fun isActive(context: Context): Boolean {
@@ -78,9 +95,11 @@ object TrackerEngine {
                 .clear()
                 .apply()
             val f = File(context.filesDir, TRACK_FILE_NAME)
-            if (f.exists()) {
-                f.delete()
-            }
+            if (f.exists()) f.delete()
+        }
+        synchronized(alertLock) {
+            val af = File(context.filesDir, ALERTS_FILE_NAME)
+            if (af.exists()) af.delete()
         }
     }
 
@@ -159,11 +178,6 @@ object TrackerEngine {
         )
     }
 
-    /**
-     * Filters an incoming Android Location using motion sensor stillness, accuracy bounds,
-     * zero-speed Wi-Fi drift blocking, and 2-fix hysteresis. Returns true if a new confirmed
-     * waypoint was persisted to disk.
-     */
     fun onNewLocation(context: Context, loc: Location): Boolean {
         val lat = loc.latitude
         val lng = loc.longitude
@@ -203,7 +217,6 @@ object TrackerEngine {
             val distFromLast = distanceMeters(lastLat, lastLng, lat, lng)
             val deltaSec = kotlin.math.abs(timeMs - lastTimeMs) / 1000.0
 
-            // 1. Hardware Motion Gate (Table / Closed-Building stillness lock)
             if (isPhysicallyStill) {
                 val clearHighSpeedVehicle = (speed >= 3.5f && acc <= 25f && distFromLast >= 35.0)
                 if (!clearHighSpeedVehicle) {
@@ -212,13 +225,11 @@ object TrackerEngine {
                 }
             }
 
-            // 2. Teleportation Spike Check
             val validHardwareSpeed = (speed > 0f && speed <= 42f)
             if (!validHardwareSpeed && deltaSec > 0.5 && distFromLast > 120.0 && (distFromLast / deltaSec) > 42.0) {
                 return false
             }
 
-            // 3. Zero-Speed Wi-Fi / Multipath Drift Guard (< 120m without motion or Doppler speed)
             if (!hasRecentMotion && speed < 1.4f && distFromLast < 120.0) {
                 pendingCandidate = null
                 return false
@@ -240,14 +251,12 @@ object TrackerEngine {
                 return false
             }
 
-            // 4. Highway Fast-Path
             if (speed >= 3.0f && acc <= 35f && distFromLast >= 25.0) {
                 pendingCandidate = null
                 appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "transit")
                 return true
             }
 
-            // 5. 2-Fix Confirmation Hysteresis
             val cand = pendingCandidate
             if (cand == null) {
                 pendingCandidate = CandidateFix(lat, lng, acc, speed, timeMs)
@@ -292,14 +301,11 @@ object TrackerEngine {
         mode: String
     ) {
         try {
-            val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
             val obj = JSONObject().apply {
                 put("lat", lat)
                 put("lng", lng)
                 put("mode", mode)
-                put("timestamp", isoFormat.format(Date(timeMs)))
+                put("timestamp", isoNow(timeMs))
                 put("accuracy", accuracy.toDouble())
                 put("speed", speed.toDouble())
             }
@@ -355,6 +361,138 @@ object TrackerEngine {
             }
         }
         return list
+    }
+
+    // ---------------------------------------------------------
+    // ADMIN PANEL ALERTS & HEARTBEAT (QUEUED IF OFFLINE)
+    // ---------------------------------------------------------
+
+    fun queueAlert(context: Context, eventType: String, customMessage: String? = null) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val userId = prefs.getString(KEY_USER_ID, "") ?: ""
+        if (userId.isEmpty()) return
+
+        val tripId = prefs.getString(KEY_TRIP_ID, "")
+        val hasLast = prefs.getBoolean(KEY_HAS_LAST, false)
+        val lat = if (hasLast) Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L)) else null
+        val lng = if (hasLast) Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L)) else null
+
+        val obj = JSONObject().apply {
+            put("user_id", userId)
+            if (!tripId.isNullOrEmpty()) put("trip_id", tripId)
+            put("event_type", eventType)
+            if (!customMessage.isNullOrEmpty()) put("message", customMessage)
+            if (lat != null && lat != 0.0) put("lat", lat)
+            if (lng != null && lng != 0.0) put("lng", lng)
+            put("timestamp", isoNow(System.currentTimeMillis()))
+        }
+
+        synchronized(alertLock) {
+            try {
+                val af = File(context.filesDir, ALERTS_FILE_NAME)
+                BufferedWriter(FileWriter(af, true)).use { bw ->
+                    bw.write(obj.toString())
+                    bw.newLine()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to queue alert: ${e.message}")
+            }
+        }
+    }
+
+    fun flushPendingAlertsAsync(context: Context) {
+        val appCtx = context.applicationContext
+        networkExecutor.execute {
+            val linesToSend = ArrayList<String>()
+            synchronized(alertLock) {
+                val af = File(appCtx.filesDir, ALERTS_FILE_NAME)
+                if (!af.exists()) return@execute
+                try {
+                    BufferedReader(FileReader(af)).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim() ?: continue
+                            if (trimmed.isNotEmpty()) linesToSend.add(trimmed)
+                        }
+                    }
+                    af.delete()
+                } catch (_: Exception) {
+                    return@execute
+                }
+            }
+
+            if (linesToSend.isEmpty()) return@execute
+
+            val failed = ArrayList<String>()
+            for (jsonPayload in linesToSend) {
+                if (!postJson(jsonPayload)) {
+                    failed.add(jsonPayload)
+                }
+            }
+
+            if (failed.isNotEmpty()) {
+                synchronized(alertLock) {
+                    try {
+                        val af = File(appCtx.filesDir, ALERTS_FILE_NAME)
+                        BufferedWriter(FileWriter(af, true)).use { bw ->
+                            for (item in failed) {
+                                bw.write(item)
+                                bw.newLine()
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    fun sendHeartbeatAsync(context: Context) {
+        val appCtx = context.applicationContext
+        networkExecutor.execute {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val userId = prefs.getString(KEY_USER_ID, "") ?: ""
+            if (userId.isEmpty() || !prefs.getBoolean(KEY_IS_ACTIVE, false)) return@execute
+            val tripId = prefs.getString(KEY_TRIP_ID, "")
+
+            val obj = JSONObject().apply {
+                put("user_id", userId)
+                if (!tripId.isNullOrEmpty()) put("trip_id", tripId)
+                put("event_type", "heartbeat")
+                put("timestamp", isoNow(System.currentTimeMillis()))
+            }
+            postJson(obj.toString())
+        }
+        flushPendingAlertsAsync(appCtx)
+    }
+
+    private fun postJson(jsonBody: String): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(ALERTS_API_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6000
+                readTimeout = 6000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(jsonBody)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            code in 200..299
+        } catch (e: Exception) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun isoNow(timeMs: Long): String {
+        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return isoFormat.format(Date(timeMs))
     }
 
     fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {

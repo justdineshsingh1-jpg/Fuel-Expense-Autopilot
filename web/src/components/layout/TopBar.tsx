@@ -1,18 +1,107 @@
 'use client';
 
-import React from 'react';
-import { Menu, Bell, LogOut } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Menu, Bell, LogOut, WifiOff, PowerOff, Wifi, CheckCheck } from 'lucide-react';
 import { useAuthStore, useUIStore } from '@/lib/store';
 import { useRouter } from 'next/navigation';
+import toast from 'react-hot-toast';
+
+interface AgentAlert {
+  id: string;
+  user_id: string;
+  employee_name: string;
+  employee_code: string;
+  event_type: 'app_closed' | 'agent_offline' | 'agent_online';
+  message: string;
+  timestamp: string;
+  read: boolean;
+  isLive?: boolean;
+}
 
 export function TopBar() {
   const { toggleSidebar } = useUIStore();
   const { logout, user } = useAuthStore();
   const router = useRouter();
 
+  const [alerts, setAlerts] = useState<AgentAlert[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const isInitialLoadRef = useRef(true);
+
   const handleLogout = () => {
     logout();
     router.push('/login');
+  };
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  useEffect(() => {
+    if (!user || user.role === 'field_agent') return;
+
+    const fetchAlerts = async () => {
+      try {
+        const res = await fetch('/api/agent-alerts', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list: AgentAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+
+        // Show live popup toast for newly arrived unread app_closed / agent_offline events
+        if (!isInitialLoadRef.current) {
+          for (const item of list) {
+            if (!item.read && !seenAlertIdsRef.current.has(item.id)) {
+              if (item.event_type === 'app_closed' || item.event_type === 'agent_offline') {
+                toast.error(item.message, { duration: 6000 });
+              }
+            }
+          }
+        }
+        isInitialLoadRef.current = false;
+        list.forEach((a) => seenAlertIdsRef.current.add(a.id));
+
+        setAlerts(list);
+        setUnreadCount(typeof data.unreadCount === 'number' ? data.unreadCount : list.filter((a) => !a.read).length);
+      } catch (_) {}
+    };
+
+    fetchAlerts();
+    const interval = setInterval(fetchAlerts, 25000);
+    return () => clearInterval(interval);
+  }, [user]);
+
+  const markAllRead = async () => {
+    try {
+      await fetch('/api/agent-alerts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markAllRead: true }),
+      });
+      setAlerts((prev) => prev.map((a) => (a.isLive ? a : { ...a, read: true })));
+      setUnreadCount(alerts.filter((a) => a.isLive).length);
+    } catch (_) {}
+  };
+
+  const formatTime = (iso: string) => {
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
   };
 
   return (
@@ -28,17 +117,96 @@ export function TopBar() {
 
       <div className="flex flex-1 gap-x-4 self-stretch lg:gap-x-6">
         <div className="flex flex-1 items-center">
-          {/* Breadcrumbs or Context Title could go here */}
           <h1 className="text-lg font-semibold text-gray-900 hidden sm:block">
             {user ? `${user.department} Portal` : 'Portal'}
           </h1>
         </div>
         <div className="flex items-center gap-x-4 lg:gap-x-6">
-          <button type="button" className="-m-2.5 p-2.5 text-gray-400 hover:text-gray-500 relative">
-            <span className="sr-only">View notifications</span>
-            <Bell className="h-6 w-6" aria-hidden="true" />
-            <span className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white"></span>
-          </button>
+          <div className="relative" ref={dropdownRef}>
+            <button
+              type="button"
+              onClick={() => setDropdownOpen((o) => !o)}
+              className="-m-2.5 p-2.5 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-full relative transition-colors"
+              aria-label="View agent notifications"
+            >
+              <Bell className="h-6 w-6" aria-hidden="true" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            {dropdownOpen && (
+              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white shadow-xl ring-1 ring-black/10 z-50 overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 bg-gray-50">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900">Agent Status Alerts</h3>
+                    <p className="text-xs text-gray-500">Offline & app-closure notifications</p>
+                  </div>
+                  {alerts.some((a) => !a.read && !a.isLive) && (
+                    <button
+                      onClick={markAllRead}
+                      className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" /> Mark read
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-96 overflow-y-auto divide-y divide-gray-100">
+                  {alerts.length === 0 ? (
+                    <div className="p-6 text-center text-sm text-gray-500">
+                      All active agents are online and tracking normally.
+                    </div>
+                  ) : (
+                    alerts.map((alert) => {
+                      const isClosed = alert.event_type === 'app_closed';
+                      const isOnline = alert.event_type === 'agent_online';
+                      return (
+                        <div
+                          key={alert.id}
+                          className={`px-4 py-3 flex items-start gap-3 ${!alert.read ? 'bg-red-50/40' : 'bg-white'}`}
+                        >
+                          <div
+                            className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${
+                              isClosed
+                                ? 'bg-amber-100 text-amber-700'
+                                : isOnline
+                                  ? 'bg-green-100 text-green-700'
+                                  : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {isClosed ? (
+                              <PowerOff className="h-4 w-4" />
+                            ) : isOnline ? (
+                              <Wifi className="h-4 w-4" />
+                            ) : (
+                              <WifiOff className="h-4 w-4" />
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-gray-900 truncate">
+                                {alert.employee_name} {alert.employee_code ? `(${alert.employee_code})` : ''}
+                              </p>
+                              {alert.isLive && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700 shrink-0">
+                                  LIVE
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gray-700 mt-0.5 leading-snug">{alert.message}</p>
+                            <p className="text-[11px] text-gray-400 mt-1">{formatTime(alert.timestamp)}</p>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="hidden lg:block lg:h-6 lg:w-px lg:bg-gray-200" aria-hidden="true" />
 

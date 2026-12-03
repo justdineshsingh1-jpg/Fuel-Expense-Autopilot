@@ -15,6 +15,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -34,17 +37,22 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import kotlin.math.sqrt
 
 /**
- * Sticky foreground Android service (~5 MB RAM) that survives UI dismissal / recents swipe
- * so field agents' road polylines are never broken into straight lines if the app closes.
+ * Sticky foreground Android service (~5 MB RAM) that survives UI dismissal / recents swipe,
+ * monitors network connectivity for offline alerts, and notifies both the Agent & Admin Panel
+ * if the agent goes offline or closes the app mid-shift.
  */
 class PersistentLocationService : Service(), SensorEventListener {
     companion object {
         const val TAG = "PersistentLocationSvc"
         const val CHANNEL_ID = "fuel_expense_tracking_channel"
+        const val ALERTS_CHANNEL_ID = "fuel_expense_alerts_channel"
         const val NOTIFICATION_ID = 7701
+        const val OFFLINE_NOTIFICATION_ID = 7703
+        const val APP_CLOSED_NOTIFICATION_ID = 7704
         const val ACTION_START = "com.dhanpurna.fuelapp.ACTION_START_TRACKING"
         const val ACTION_STOP = "com.dhanpurna.fuelapp.ACTION_STOP_TRACKING"
         const val ACTION_WAYPOINT_ADDED = "com.dhanpurna.fuelapp.WAYPOINT_ADDED"
+        const val ACTION_NETWORK_STATUS = "com.dhanpurna.fuelapp.NETWORK_STATUS"
     }
 
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -52,19 +60,44 @@ class PersistentLocationService : Service(), SensorEventListener {
     private var sensorManager: SensorManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var isCurrentlyOffline = false
+    private var lastHeartbeatMs: Long = 0L
+
     private val gravity = FloatArray(3)
     private var warmupSamples = 0
     private var lastLocationReceivedMs: Long = 0L
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var watchdogRunning = false
 
+    private val offlineCheckRunnable = Runnable {
+        if (!TrackerEngine.isActive(applicationContext)) return@Runnable
+        val online = isNetworkAvailable(applicationContext)
+        if (!online && !isCurrentlyOffline) {
+            isCurrentlyOffline = true
+            showAlertNotification(
+                id = OFFLINE_NOTIFICATION_ID,
+                title = "You Are Offline — Tracking Active",
+                body = "Internet lost. Your route continues recording locally and will sync once online."
+            )
+            TrackerEngine.queueAlert(applicationContext, "agent_offline")
+            sendNetworkBroadcast(false)
+        }
+    }
+
     private val watchdogRunnable = object : Runnable {
         override fun run() {
             if (!watchdogRunning || !TrackerEngine.isActive(applicationContext)) return
-            val elapsed = System.currentTimeMillis() - lastLocationReceivedMs
-            // If no stream callback arrived for >= 15s (e.g. screen locked in pocket), request a single fix
-            if (elapsed >= 15_000L) {
+            val now = System.currentTimeMillis()
+            val elapsedLoc = now - lastLocationReceivedMs
+            if (elapsedLoc >= 15_000L) {
                 requestSingleFreshFix()
+            }
+            // Send lightweight Admin Panel heartbeat every 4 minutes while online
+            if (now - lastHeartbeatMs >= 240_000L && isNetworkAvailable(applicationContext)) {
+                lastHeartbeatMs = now
+                TrackerEngine.sendHeartbeatAsync(applicationContext)
             }
             watchdogHandler.postDelayed(this, 15_000L)
         }
@@ -73,7 +106,7 @@ class PersistentLocationService : Service(), SensorEventListener {
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
-        createNotificationChannel()
+        createNotificationChannels()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,7 +118,12 @@ class PersistentLocationService : Service(), SensorEventListener {
         startAsForeground()
         startHardwareSensors()
         startLocationUpdates()
+        startNetworkMonitor()
         startWatchdog()
+        if (lastHeartbeatMs == 0L && isNetworkAvailable(applicationContext)) {
+            lastHeartbeatMs = System.currentTimeMillis()
+            TrackerEngine.sendHeartbeatAsync(applicationContext)
+        }
         return START_STICKY
     }
 
@@ -93,8 +131,18 @@ class PersistentLocationService : Service(), SensorEventListener {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // If shift is still active when user swipes app from Recents, ensure service keeps running / restarts
         if (TrackerEngine.isActive(applicationContext)) {
+            // 1. Notify Agent immediately in Android notification tray
+            showAlertNotification(
+                id = APP_CLOSED_NOTIFICATION_ID,
+                title = "Fuel App Closed — Tracking Still Active",
+                body = "Your shift is active. GPS route recording continues safely in the background. Tap to reopen."
+            )
+            // 2. Notify Admin Panel (queued automatically if agent is also offline)
+            TrackerEngine.queueAlert(applicationContext, "app_closed")
+            TrackerEngine.flushPendingAlertsAsync(applicationContext)
+
+            // 3. Schedule safety restart in case OEM tears down task
             try {
                 val restartIntent = Intent(applicationContext, ServiceRestartReceiver::class.java)
                 val pi = PendingIntent.getBroadcast(
@@ -117,16 +165,7 @@ class PersistentLocationService : Service(), SensorEventListener {
     }
 
     private fun startAsForeground() {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pendingIntent = if (launchIntent != null) {
-            PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else null
-
+        val pendingIntent = buildLaunchPendingIntent()
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Fuel Expense Autopilot Active")
             .setContentText("Recording active trip route in background.")
@@ -152,16 +191,121 @@ class PersistentLocationService : Service(), SensorEventListener {
             Log.e(TAG, "Missing location permission for foreground service: ${e.message}")
         }
 
-        // Acquire lightweight partial wake lock with safety timeout (renewed naturally by service)
         try {
             if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FuelApp::TrackingWakeLock").apply {
                     setReferenceCounted(false)
-                    acquire(16 * 60 * 60 * 1000L) // Max 16h shift
+                    acquire(16 * 60 * 60 * 1000L)
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    private fun buildLaunchPendingIntent(): PendingIntent? {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        return PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun showAlertNotification(id: Int, title: String, body: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notif = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .apply {
+                    buildLaunchPendingIntent()?.let { setContentIntent(it) }
+                }
+                .build()
+            nm.notify(id, notif)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post alert notification: ${e.message}")
+        }
+    }
+
+    private fun cancelNotification(id: Int) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(id)
+        } catch (_: Exception) {}
+    }
+
+    private fun startNetworkMonitor() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+
+        isCurrentlyOffline = !isNetworkAvailable(applicationContext)
+        if (isCurrentlyOffline && TrackerEngine.isActive(applicationContext)) {
+            TrackerEngine.queueAlert(applicationContext, "agent_offline")
+            showAlertNotification(
+                id = OFFLINE_NOTIFICATION_ID,
+                title = "You Are Offline — Tracking Active",
+                body = "Internet connection is off. Your route continues recording locally."
+            )
+        }
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                watchdogHandler.removeCallbacks(offlineCheckRunnable)
+                if (isCurrentlyOffline && TrackerEngine.isActive(applicationContext)) {
+                    isCurrentlyOffline = false
+                    cancelNotification(OFFLINE_NOTIFICATION_ID)
+                    TrackerEngine.queueAlert(applicationContext, "agent_online")
+                    TrackerEngine.flushPendingAlertsAsync(applicationContext)
+                    sendNetworkBroadcast(true)
+                } else {
+                    TrackerEngine.flushPendingAlertsAsync(applicationContext)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                watchdogHandler.removeCallbacks(offlineCheckRunnable)
+                // Debounce 3.5s so Wi-Fi -> 4G switching doesn't false-trigger offline
+                watchdogHandler.postDelayed(offlineCheckRunnable, 3500L)
+            }
+        }
+        networkCallback = callback
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+        } catch (e: Exception) {
+            Log.w(TAG, "registerDefaultNetworkCallback failed: ${e.message}")
+        }
+    }
+
+    private fun sendNetworkBroadcast(isOnline: Boolean) {
+        val intent = Intent(ACTION_NETWORK_STATUS)
+            .setPackage(packageName)
+            .putExtra("isOnline", isOnline)
+        sendBroadcast(intent)
+    }
+
+    private fun isNetworkAvailable(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            true
+        }
     }
 
     private fun startHardwareSensors() {
@@ -245,6 +389,13 @@ class PersistentLocationService : Service(), SensorEventListener {
     private fun cleanupListeners() {
         watchdogRunning = false
         watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.removeCallbacks(offlineCheckRunnable)
+        networkCallback?.let {
+            try {
+                connectivityManager?.unregisterNetworkCallback(it)
+            } catch (_: Exception) {}
+            networkCallback = null
+        }
         locationCallback?.let {
             try {
                 fusedClient.removeLocationUpdates(it)
@@ -265,6 +416,8 @@ class PersistentLocationService : Service(), SensorEventListener {
 
     private fun stopTrackingCleanly() {
         cleanupListeners()
+        cancelNotification(OFFLINE_NOTIFICATION_ID)
+        cancelNotification(APP_CLOSED_NOTIFICATION_ID)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -307,17 +460,26 @@ class PersistentLocationService : Service(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val trackingChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Trip GPS Tracking",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Records your trip route while shift is active"
             }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(channel)
+            nm.createNotificationChannel(trackingChannel)
+
+            val alertsChannel = NotificationChannel(
+                ALERTS_CHANNEL_ID,
+                "Offline & App Closure Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts if internet goes offline or the app closes mid-shift"
+            }
+            nm.createNotificationChannel(alertsChannel)
         }
     }
 }
