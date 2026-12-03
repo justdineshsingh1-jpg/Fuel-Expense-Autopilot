@@ -1,0 +1,370 @@
+package com.example.mobile
+
+import android.content.Context
+import android.location.Location
+import android.util.Log
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileReader
+import java.io.FileWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Ultra-lightweight persistent state & GPS movement filter shared by PersistentLocationService
+ * and MainActivity. Keeps RAM tiny (~a few KB) by persisting confirmed waypoints in an
+ * append-only NDJSON file (`active_route.jsonl`) rather than rewriting full JSON blobs.
+ */
+object TrackerEngine {
+    private const val TAG = "TrackerEngine"
+    private const val PREFS_NAME = "fuel_tracker_native_state"
+    private const val KEY_IS_ACTIVE = "is_active"
+    private const val KEY_LAST_LAT = "last_lat"
+    private const val KEY_LAST_LNG = "last_lng"
+    private const val KEY_LAST_ACC = "last_acc"
+    private const val KEY_LAST_TIME_MS = "last_time_ms"
+    private const val KEY_HAS_LAST = "has_last"
+    private const val KEY_COUNT = "waypoint_count"
+    private const val TRACK_FILE_NAME = "active_route.jsonl"
+
+    private val lock = Any()
+
+    // In-memory motion tracking state updated by Accelerometer / StepDetector
+    @Volatile var isMotionListening: Boolean = false
+    @Volatile var lastSensorEventMs: Long = 0L
+    @Volatile var lastMotionSpikeMs: Long = 0L
+    @Volatile var motionWindowStartMs: Long = 0L
+    @Volatile var lastConfirmedMotionMs: Long = 0L
+    @Volatile var consecutiveSpikeCount: Int = 0
+    private val recentStepTimestamps = ArrayDeque<Long>()
+
+    // 2-Fix confirmation candidate (single tiny object in RAM)
+    private data class CandidateFix(
+        val lat: Double,
+        val lng: Double,
+        val accuracy: Float,
+        val speed: Float,
+        val timeMs: Long
+    )
+    private var pendingCandidate: CandidateFix? = null
+
+    fun setActive(context: Context, active: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_IS_ACTIVE, active).apply()
+    }
+
+    fun isActive(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_IS_ACTIVE, false)
+    }
+
+    fun clearTrack(context: Context) {
+        synchronized(lock) {
+            pendingCandidate = null
+            recentStepTimestamps.clear()
+            lastConfirmedMotionMs = 0L
+            consecutiveSpikeCount = 0
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+            val f = File(context.filesDir, TRACK_FILE_NAME)
+            if (f.exists()) {
+                f.delete()
+            }
+        }
+    }
+
+    fun seedWaypointIfEmpty(
+        context: Context,
+        lat: Double,
+        lng: Double,
+        accuracy: Double,
+        speed: Double,
+        timestampMs: Long,
+        mode: String = "start"
+    ) {
+        synchronized(lock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_HAS_LAST, false)) return
+            appendWaypointLocked(
+                context = context,
+                lat = lat,
+                lng = lng,
+                accuracy = accuracy.toFloat(),
+                speed = speed.toFloat(),
+                timeMs = timestampMs,
+                mode = mode
+            )
+        }
+    }
+
+    fun recordStepEvent(nowMs: Long) {
+        synchronized(lock) {
+            lastSensorEventMs = nowMs
+            recentStepTimestamps.addLast(nowMs)
+            while (recentStepTimestamps.isNotEmpty() && (nowMs - recentStepTimestamps.first()) > 20000L) {
+                recentStepTimestamps.removeFirst()
+            }
+            if (recentStepTimestamps.size >= 5) {
+                lastConfirmedMotionMs = nowMs
+            }
+        }
+    }
+
+    fun recordAccelSpike(nowMs: Long, linearMag: Double) {
+        lastSensorEventMs = nowMs
+        if (linearMag > 0.50) {
+            if (nowMs - lastMotionSpikeMs < 2500L) {
+                consecutiveSpikeCount++
+            } else {
+                consecutiveSpikeCount = 1
+                motionWindowStartMs = nowMs
+            }
+            lastMotionSpikeMs = nowMs
+            if (consecutiveSpikeCount >= 6 && (nowMs - motionWindowStartMs) >= 3500L) {
+                lastConfirmedMotionMs = nowMs
+            }
+        }
+    }
+
+    fun getMotionStateMap(): Map<String, Any> {
+        val now = System.currentTimeMillis()
+        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 15000L
+        val secondsSinceMotion = if (lastConfirmedMotionMs > 0L) {
+            ((now - lastConfirmedMotionMs) / 1000L).toInt()
+        } else {
+            9999
+        }
+        val stepCount: Int
+        synchronized(lock) {
+            while (recentStepTimestamps.isNotEmpty() && (now - recentStepTimestamps.first()) > 20000L) {
+                recentStepTimestamps.removeFirst()
+            }
+            stepCount = recentStepTimestamps.size
+        }
+        return mapOf(
+            "sensorActive" to sensorFresh,
+            "secondsSinceMotion" to secondsSinceMotion,
+            "recentSteps" to stepCount
+        )
+    }
+
+    /**
+     * Filters an incoming Android Location using motion sensor stillness, accuracy bounds,
+     * zero-speed Wi-Fi drift blocking, and 2-fix hysteresis. Returns true if a new confirmed
+     * waypoint was persisted to disk.
+     */
+    fun onNewLocation(context: Context, loc: Location): Boolean {
+        val lat = loc.latitude
+        val lng = loc.longitude
+        val acc = loc.accuracy
+        val speed = if (loc.hasSpeed()) loc.speed else 0f
+        val timeMs = if (loc.time > 0L) loc.time else System.currentTimeMillis()
+
+        if (lat == 0.0 || lng == 0.0 || acc > 120f) return false
+
+        val now = System.currentTimeMillis()
+        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 15000L
+        val secondsSinceMotion = if (lastConfirmedMotionMs > 0L) ((now - lastConfirmedMotionMs) / 1000L) else 9999L
+        val recentSteps: Int
+        synchronized(lock) {
+            while (recentStepTimestamps.isNotEmpty() && (now - recentStepTimestamps.first()) > 20000L) {
+                recentStepTimestamps.removeFirst()
+            }
+            recentSteps = recentStepTimestamps.size
+        }
+
+        val isPhysicallyStill = sensorFresh && secondsSinceMotion > 10L && recentSteps < 2
+        val hasRecentMotion = sensorFresh && (secondsSinceMotion <= 12L || recentSteps >= 2)
+
+        synchronized(lock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val hasLast = prefs.getBoolean(KEY_HAS_LAST, false)
+
+            if (!hasLast) {
+                if (acc > 100f) return false
+                appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "start")
+                return true
+            }
+
+            val lastLat = Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L))
+            val lastLng = Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L))
+            val lastTimeMs = prefs.getLong(KEY_LAST_TIME_MS, timeMs)
+            val distFromLast = distanceMeters(lastLat, lastLng, lat, lng)
+            val deltaSec = kotlin.math.abs(timeMs - lastTimeMs) / 1000.0
+
+            // 1. Hardware Motion Gate (Table / Closed-Building stillness lock)
+            if (isPhysicallyStill) {
+                val clearHighSpeedVehicle = (speed >= 3.5f && acc <= 25f && distFromLast >= 35.0)
+                if (!clearHighSpeedVehicle) {
+                    pendingCandidate = null
+                    return false
+                }
+            }
+
+            // 2. Teleportation Spike Check
+            val validHardwareSpeed = (speed > 0f && speed <= 42f)
+            if (!validHardwareSpeed && deltaSec > 0.5 && distFromLast > 120.0 && (distFromLast / deltaSec) > 42.0) {
+                return false
+            }
+
+            // 3. Zero-Speed Wi-Fi / Multipath Drift Guard (< 120m without motion or Doppler speed)
+            if (!hasRecentMotion && speed < 1.4f && distFromLast < 120.0) {
+                pendingCandidate = null
+                return false
+            }
+
+            val isFastVehicle = speed >= 2.5f
+            if (!isFastVehicle && acc > 30f) {
+                return false
+            }
+
+            val stepThreshold = if (isFastVehicle) {
+                max(20.0, acc * 0.7)
+            } else {
+                max(if (hasRecentMotion) 12.0 else 25.0, acc * 0.65)
+            }
+
+            if (distFromLast < stepThreshold) {
+                pendingCandidate = null
+                return false
+            }
+
+            // 4. Highway Fast-Path
+            if (speed >= 3.0f && acc <= 35f && distFromLast >= 25.0) {
+                pendingCandidate = null
+                appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "transit")
+                return true
+            }
+
+            // 5. 2-Fix Confirmation Hysteresis
+            val cand = pendingCandidate
+            if (cand == null) {
+                pendingCandidate = CandidateFix(lat, lng, acc, speed, timeMs)
+                return false
+            }
+
+            if (kotlin.math.abs(timeMs - cand.timeMs) > 90_000L) {
+                pendingCandidate = CandidateFix(lat, lng, acc, speed, timeMs)
+                return false
+            }
+
+            val distCandToCurr = distanceMeters(cand.lat, cand.lng, lat, lng)
+            val consistent = distCandToCurr <= max(30.0, distFromLast * 1.15)
+            if (!consistent) {
+                pendingCandidate = CandidateFix(lat, lng, acc, speed, timeMs)
+                return false
+            }
+
+            val candMode = if (cand.speed * 3.6f > 18f || distanceMeters(lastLat, lastLng, cand.lat, cand.lng) > 40.0) {
+                "transit"
+            } else {
+                "survey"
+            }
+            appendWaypointLocked(context, cand.lat, cand.lng, cand.accuracy, cand.speed, cand.timeMs, candMode)
+
+            pendingCandidate = if (distCandToCurr >= stepThreshold) {
+                CandidateFix(lat, lng, acc, speed, timeMs)
+            } else {
+                null
+            }
+            return true
+        }
+    }
+
+    private fun appendWaypointLocked(
+        context: Context,
+        lat: Double,
+        lng: Double,
+        accuracy: Float,
+        speed: Float,
+        timeMs: Long,
+        mode: String
+    ) {
+        try {
+            val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val obj = JSONObject().apply {
+                put("lat", lat)
+                put("lng", lng)
+                put("mode", mode)
+                put("timestamp", isoFormat.format(Date(timeMs)))
+                put("accuracy", accuracy.toDouble())
+                put("speed", speed.toDouble())
+            }
+            val f = File(context.filesDir, TRACK_FILE_NAME)
+            BufferedWriter(FileWriter(f, true)).use { bw ->
+                bw.write(obj.toString())
+                bw.newLine()
+            }
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val count = prefs.getInt(KEY_COUNT, 0) + 1
+            prefs.edit()
+                .putBoolean(KEY_HAS_LAST, true)
+                .putLong(KEY_LAST_LAT, java.lang.Double.doubleToRawLongBits(lat))
+                .putLong(KEY_LAST_LNG, java.lang.Double.doubleToRawLongBits(lng))
+                .putFloat(KEY_LAST_ACC, accuracy)
+                .putLong(KEY_LAST_TIME_MS, timeMs)
+                .putInt(KEY_COUNT, count)
+                .apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to append waypoint: ${e.message}")
+        }
+    }
+
+    fun readTrackedWaypoints(context: Context): List<Map<String, Any>> {
+        val list = ArrayList<Map<String, Any>>()
+        synchronized(lock) {
+            val f = File(context.filesDir, TRACK_FILE_NAME)
+            if (!f.exists()) return list
+            try {
+                BufferedReader(FileReader(f)).use { br ->
+                    var line: String?
+                    while (br.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim() ?: continue
+                        if (trimmed.isEmpty()) continue
+                        try {
+                            val obj = JSONObject(trimmed)
+                            list.add(
+                                mapOf(
+                                    "lat" to obj.getDouble("lat"),
+                                    "lng" to obj.getDouble("lng"),
+                                    "mode" to obj.optString("mode", "transit"),
+                                    "timestamp" to obj.optString("timestamp", ""),
+                                    "accuracy" to obj.optDouble("accuracy", 0.0),
+                                    "speed" to obj.optDouble("speed", 0.0)
+                                )
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error reading track file: ${e.message}")
+            }
+        }
+        return list
+    }
+
+    fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLng / 2) * sin(dLng / 2)
+        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+        return r * c
+    }
+}

@@ -78,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _checkLocationAlwaysPermission();
       _checkGpsStatusAndPrompt();
       if (mounted) {
+        Provider.of<TripProvider>(context, listen: false).syncNativeWaypoints();
         AppUpdateService.checkAndPromptUpdate(context);
       }
     }
@@ -940,7 +941,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       body: RefreshIndicator(
         onRefresh: () async {
-          await Provider.of<TripProvider>(context, listen: false).loadTrips();
+          final tripProv = Provider.of<TripProvider>(context, listen: false);
+          await tripProv.syncNativeWaypoints();
+          await tripProv.loadTrips();
           await _checkGpsStatusAndPrompt();
           if (context.mounted) {
             AppUpdateService.checkAndPromptUpdate(context, forceCheck: true);

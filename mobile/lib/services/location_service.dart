@@ -1,23 +1,27 @@
-import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
-import 'package:flutter/foundation.dart';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:geocoding/geocoding.dart';
+import 'package:geolocator/geolocator.dart';
 
 class LocationService {
-  StreamSubscription<Position>? _positionStream;
-  Timer? _keepAliveTimer;
-  
-  // Tracker State
-  Position? _lastSavedPos;
-  DateTime? _lastSavedTime;
-  Position? _lastGeocodedPos;
+  static const MethodChannel _channel = MethodChannel('com.dhanpurna.fuelapp/system');
+  static const EventChannel _eventChannel = EventChannel('com.dhanpurna.fuelapp/location_events');
 
-  Future<bool> startBackgroundTracking(Function(Position, String, String?) onLocationUpdate) async {
+  Position? _lastGeocodedPos;
+  Stream<dynamic>? _waypointEventStream;
+
+  Stream<dynamic> get waypointEvents {
+    _waypointEventStream ??= _eventChannel.receiveBroadcastStream();
+    return _waypointEventStream!;
+  }
+
+  /// Starts the sticky native Android Foreground Service (~5 MB RAM, survives app close / Recents swipe).
+  Future<bool> startPersistentTrackingService({Position? seedStartPos}) async {
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
         debugPrint('Location services are disabled on device.');
-        serviceEnabled = await Geolocator.openLocationSettings();
       }
 
       LocationPermission permission = await Geolocator.checkPermission();
@@ -25,154 +29,88 @@ class LocationService {
         permission = await Geolocator.requestPermission();
       }
 
-      // Reset geocode tracker on new shift
-      _lastGeocodedPos = null;
-      _lastSavedPos = null;
-      _lastSavedTime = null;
-
-      // Immediately get fresh current position
-      try {
-        final initialPos = await Geolocator.getCurrentPosition(
-          desiredAccuracy: LocationAccuracy.high,
-          timeLimit: const Duration(seconds: 6),
-        );
-        if (initialPos.accuracy <= 120.0) {
-          _processLocation(initialPos, onLocationUpdate, isInitial: true);
-        }
-      } catch (_) {
-        try {
-          final lastKnown = await Geolocator.getLastKnownPosition();
-          if (lastKnown != null) {
-            final ageInSec = DateTime.now().difference(lastKnown.timestamp).inSeconds.abs();
-            if (ageInSec < 60 && lastKnown.accuracy <= 50.0) {
-              _processLocation(lastKnown, onLocationUpdate, isInitial: true);
-            }
-          }
-        } catch (_) {}
+      if (seedStartPos != null) {
+        await seedStartWaypoint(seedStartPos);
       }
 
-      // Start continuous high-fidelity stream (8m filter, 5s interval for smooth route lines)
-      _startStream(8, onLocationUpdate);
-
-      // Start keep-alive periodic polling (every 12 seconds)
-      // This prevents Android OS from suspending GPS when the screen is locked in the rider's pocket
-      _keepAliveTimer?.cancel();
-      _keepAliveTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
-        if (_positionStream == null) return;
-        try {
-          final p = await Geolocator.getCurrentPosition(
-            desiredAccuracy: LocationAccuracy.high,
-            timeLimit: const Duration(seconds: 6),
-          );
-          if (p.accuracy <= 120.0) {
-            _processLocation(p, onLocationUpdate);
-          }
-        } catch (_) {}
-      });
-
-      return true;
+      final bool? started = await _channel.invokeMethod<bool>('startBackgroundService');
+      return started == true;
     } catch (e) {
-      debugPrint("startBackgroundTracking error: $e");
+      debugPrint('startPersistentTrackingService error: $e');
       return false;
     }
   }
 
-  void _startStream(int distanceFilter, Function(Position, String, String?) onLocationUpdate) {
-    _positionStream?.cancel();
-    
-    LocationSettings locationSettings = AndroidSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: distanceFilter, // 8 meters ensures accurate street turns without straight-line shortcuts
-      intervalDuration: const Duration(seconds: 5),
-      forceLocationManager: false, // FusedLocationProvider for seamless battery-friendly GPS
-      foregroundNotificationConfig: const ForegroundNotificationConfig(
-        notificationText: "Recording active trip route...",
-        notificationTitle: "Fuel Expense Autopilot Active",
-        enableWakeLock: true,
-      ),
-    );
-
-    _positionStream = Geolocator.getPositionStream(locationSettings: locationSettings)
-        .listen(
-          (Position position) {
-            _processLocation(position, onLocationUpdate);
-          },
-          onError: (err) {
-            debugPrint("GPS stream error: $err");
-          },
-        );
-  }
-
-  void _processLocation(Position pos, Function(Position, String, String?) onLocationUpdate, {bool isInitial = false}) {
-    // 1. Hardware Accuracy Filter:
-    // Discard noisy triangulation spikes (> 120m). Detailed walk/stationary checks run in RouteMovementFilter.
-    const maxAllowedAccuracy = 120.0;
-    if (pos.accuracy > maxAllowedAccuracy) return;
-
-    final posTime = pos.timestamp;
-
-    // 2. Teleportation sanity check:
-    if (_lastSavedPos != null && !isInitial) {
-      final distFromLast = Geolocator.distanceBetween(
-        _lastSavedPos!.latitude,
-        _lastSavedPos!.longitude,
-        pos.latitude,
-        pos.longitude,
-      );
-
-      final elapsedSec = posTime.difference(_lastSavedTime ?? posTime).inSeconds.abs();
-
-      // If Doppler hardware speed indicates realistic road speed (<= 45 m/s or 162 km/h), accept
-      final bool hardwareSpeedValid = (pos.speed > 0 && pos.speed <= 45.0);
-
-      // Only reject if elapsedSec is positive and calculated speed exceeds 45 m/s (162 km/h) without hardware confirmation
-      if (!hardwareSpeedValid && elapsedSec > 0 && distFromLast > 150.0 && (distFromLast / elapsedSec) > 45.0) {
-        debugPrint("LocationService: rejected teleportation spike: $distFromLast m in $elapsedSec s");
-        // Reset reference if stale (> 5 minutes) so tracking does not lock out permanently
-        if (elapsedSec > 300) {
-          _lastSavedPos = pos;
-          _lastSavedTime = posTime;
-        }
-        return;
-      }
-    }
-
-    _lastSavedPos = pos;
-    _lastSavedTime = posTime;
-
-    // 3. Reverse Geocode Address Check (Trigger on initial point or every 3 kilometers)
-    double distanceSinceLastGeocode = 99999;
-    if (_lastGeocodedPos != null) {
-      distanceSinceLastGeocode = Geolocator.distanceBetween(
-        _lastGeocodedPos!.latitude, 
-        _lastGeocodedPos!.longitude, 
-        pos.latitude, 
-        pos.longitude
-      );
-    }
-
-    final mode = (pos.speed * 3.6 > 18) ? 'transit' : 'survey';
-
-    if (isInitial || distanceSinceLastGeocode >= 3000) {
-      _lastGeocodedPos = pos;
-      getAddressFromLatLng(pos.latitude, pos.longitude).then((address) {
-        onLocationUpdate(pos, mode, address);
-      }).catchError((_) {
-        onLocationUpdate(pos, mode, null);
+  Future<void> seedStartWaypoint(Position pos) async {
+    try {
+      await _channel.invokeMethod('seedStartWaypoint', {
+        'lat': pos.latitude,
+        'lng': pos.longitude,
+        'accuracy': pos.accuracy,
+        'speed': pos.speed,
+        'timestampMs': pos.timestamp.millisecondsSinceEpoch,
       });
-    } else {
-      onLocationUpdate(pos, mode, null);
+    } catch (e) {
+      debugPrint('seedStartWaypoint error: $e');
     }
   }
 
-  void stopTracking() {
-    _keepAliveTimer?.cancel();
-    _keepAliveTimer = null;
-    _positionStream?.cancel();
-    _positionStream = null;
-    _lastSavedPos = null;
-    _lastSavedTime = null;
+  Future<List<Map<String, dynamic>>> getNativeTrackedWaypoints() async {
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>('getTrackedWaypoints');
+      if (raw == null) return [];
+      return raw.map((item) => Map<String, dynamic>.from(item as Map)).toList();
+    } catch (e) {
+      debugPrint('getNativeTrackedWaypoints error: $e');
+      return [];
+    }
+  }
+
+  Future<void> stopPersistentTrackingService({bool clearTrack = true}) async {
     _lastGeocodedPos = null;
+    try {
+      await _channel.invokeMethod('stopBackgroundService');
+      if (clearTrack) {
+        await _channel.invokeMethod('clearTrackedWaypoints');
+      }
+    } catch (e) {
+      debugPrint('stopPersistentTrackingService error: $e');
+    }
+  }
+
+  Future<void> clearNativeTrack() async {
+    _lastGeocodedPos = null;
+    try {
+      await _channel.invokeMethod('clearTrackedWaypoints');
+    } catch (e) {
+      debugPrint('clearNativeTrack error: $e');
+    }
+  }
+
+  bool shouldGeocode(double lat, double lng) {
+    if (_lastGeocodedPos == null) return true;
+    final dist = Geolocator.distanceBetween(
+      _lastGeocodedPos!.latitude,
+      _lastGeocodedPos!.longitude,
+      lat,
+      lng,
+    );
+    return dist >= 3000.0;
+  }
+
+  void markGeocoded(double lat, double lng) {
+    _lastGeocodedPos = Position(
+      latitude: lat,
+      longitude: lng,
+      timestamp: DateTime.now(),
+      accuracy: 0,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
   }
 
   Future<Position?> getCurrentPositionSafe() async {

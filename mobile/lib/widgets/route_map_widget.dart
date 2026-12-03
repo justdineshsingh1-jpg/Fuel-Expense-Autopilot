@@ -123,7 +123,20 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
     }
 
     _computeDistance(pts);
-    _points = pts;
+    // Stride-downsample rendered map points only if > 600 points to save GPU/Canvas RAM
+    if (pts.length > 600) {
+      final stride = (pts.length / 600).ceil();
+      final sampled = <LatLng>[];
+      for (int i = 0; i < pts.length; i += stride) {
+        sampled.add(pts[i]);
+      }
+      if (sampled.last != pts.last) {
+        sampled.add(pts.last);
+      }
+      _points = sampled;
+    } else {
+      _points = pts;
+    }
   }
 
   void _computeDistance(List<LatLng> pts) {

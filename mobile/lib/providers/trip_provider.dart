@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -14,9 +15,8 @@ class TripProvider with ChangeNotifier {
   final TripService _tripService = TripService();
   final LocationService _locationService = LocationService();
   final MotionService _motionService = MotionService();
-  final RouteMovementFilter _movementFilter = RouteMovementFilter();
   AuthProvider? _authProvider;
-  
+
   List<TripLog> _trips = [];
   bool _isLoading = false;
 
@@ -34,7 +34,10 @@ class TripProvider with ChangeNotifier {
   String? _fuelBillUrl;
   String? _miscBillUrl;
 
-  // Persistence Key
+  StreamSubscription<dynamic>? _waypointSub;
+  int _lastSyncedServerCount = 0;
+
+  // Persistence Key (stores lightweight shift metadata ONLY; waypoints live in native active_route.jsonl)
   static const String _activeTripPrefsKey = 'persisted_active_trip_state';
   DateTime? _activeTripStartedAt;
   String? _justEndedTripId;
@@ -65,9 +68,9 @@ class TripProvider with ChangeNotifier {
         _activeTripStartedAt!.day == now.day;
     return !isToday || now.difference(_activeTripStartedAt!).inHours >= 16;
   }
-  
+
   // ----------------------------------------------------
-  // LOCAL ACTIVE TRIP PERSISTENCE (Crash & Restart Proof)
+  // LOCAL ACTIVE TRIP METADATA PERSISTENCE (Low-Memory)
   // ----------------------------------------------------
   Future<void> _saveActiveTripLocally() async {
     try {
@@ -76,6 +79,7 @@ class TripProvider with ChangeNotifier {
         await prefs.remove(_activeTripPrefsKey);
         return;
       }
+      // Keep SharedPreferences payload tiny (~400 bytes); full polyline persists in native active_route.jsonl
       final data = {
         'isTripActive': _isTripActive,
         'activeTripId': _activeTripId,
@@ -90,7 +94,6 @@ class TripProvider with ChangeNotifier {
         'miscAmount': _miscAmount,
         'miscBillUrl': _miscBillUrl,
         'miscRemarks': _miscRemarks,
-        'waypoints': _currentWaypoints,
       };
       await prefs.setString(_activeTripPrefsKey, jsonEncode(data));
     } catch (e) {
@@ -104,6 +107,21 @@ class TripProvider with ChangeNotifier {
     if (auth.isAuthenticated) {
       loadTrips();
     }
+  }
+
+  double _computeDistanceKm(List<Map<String, dynamic>> pts) {
+    if (pts.length < 2) return 0.0;
+    double totalMeters = 0.0;
+    for (int i = 0; i < pts.length - 1; i++) {
+      final lat1 = (pts[i]['lat'] as num?)?.toDouble() ?? 0.0;
+      final lng1 = (pts[i]['lng'] as num?)?.toDouble() ?? 0.0;
+      final lat2 = (pts[i + 1]['lat'] as num?)?.toDouble() ?? 0.0;
+      final lng2 = (pts[i + 1]['lng'] as num?)?.toDouble() ?? 0.0;
+      if (lat1 != 0.0 && lng1 != 0.0 && lat2 != 0.0 && lng2 != 0.0) {
+        totalMeters += RouteMovementFilter.distanceMeters(lat1, lng1, lat2, lng2);
+      }
+    }
+    return totalMeters / 1000.0;
   }
 
   Future<bool> _restoreActiveTripLocally() async {
@@ -128,6 +146,7 @@ class TripProvider with ChangeNotifier {
           if (!isSameDay || now.difference(started).inHours >= 16) {
             debugPrint("Discarding stale active trip from local prefs (${started.toIso8601String()})");
             await prefs.remove(_activeTripPrefsKey);
+            await _locationService.stopPersistentTrackingService(clearTrack: true);
             _isTripActive = false;
             return false;
           }
@@ -145,21 +164,29 @@ class TripProvider with ChangeNotifier {
         _miscAmount = (data['miscAmount'] as num?)?.toDouble() ?? 0.0;
         _miscBillUrl = data['miscBillUrl']?.toString();
         _miscRemarks = data['miscRemarks']?.toString() ?? '';
-        
-        if (data['waypoints'] != null && data['waypoints'] is List) {
+
+        // Pull full crash-proof polyline from native active_route.jsonl
+        final nativePts = await _locationService.getNativeTrackedWaypoints();
+        if (nativePts.isNotEmpty) {
+          _currentWaypoints = nativePts;
+        } else if (data['waypoints'] != null && data['waypoints'] is List) {
+          // Legacy fallback if shift started on older app version prior to upgrade
           _currentWaypoints = List<Map<String, dynamic>>.from(
-            (data['waypoints'] as List).map((w) => Map<String, dynamic>.from(w))
+            (data['waypoints'] as List).map((w) => Map<String, dynamic>.from(w)),
           );
-          if (RouteMovementFilter.isStationarySpiderWeb(_currentWaypoints)) {
-            _currentWaypoints = [_currentWaypoints.first];
-            _liveDistance = 0.0;
-          }
         }
 
-        // Resume GPS Tracking seamlessly
-        _movementFilter.reset();
-        _startGpsTracker();
+        if (RouteMovementFilter.isStationarySpiderWeb(_currentWaypoints) && _currentWaypoints.isNotEmpty) {
+          _currentWaypoints = [_currentWaypoints.first];
+          _liveDistance = 0.0;
+        } else if (_currentWaypoints.isNotEmpty) {
+          _liveDistance = _computeDistanceKm(_currentWaypoints);
+        }
+
+        // Ensure sticky background service is running & listen for updates
+        await _startNativeTrackingLoop();
         _ensureActiveTripInList();
+        await _saveActiveTripLocally();
         notifyListeners();
         return true;
       }
@@ -169,72 +196,83 @@ class TripProvider with ChangeNotifier {
     return false;
   }
 
-  void _startGpsTracker() {
-    _motionService.startMonitoring();
-    _locationService.startBackgroundTracking((Position pos, String mode, String? address) async {
-      if (!_isTripActive) return;
+  Future<void> _startNativeTrackingLoop({Position? seedStartPos}) async {
+    await _locationService.startPersistentTrackingService(seedStartPos: seedStartPos);
+    await _waypointSub?.cancel();
+    _waypointSub = _locationService.waypointEvents.listen(
+      (_) => syncNativeWaypoints(),
+      onError: (err) => debugPrint('Waypoint event error: $err'),
+    );
+    await syncNativeWaypoints();
+  }
 
-      if (address != null && address.isNotEmpty) {
-        _currentAddress = address;
+  /// Syncs confirmed waypoints persisted by the sticky native Android service into UI state.
+  /// Crucially recovers any road segments recorded while the Flutter app was accidentally closed.
+  Future<void> syncNativeWaypoints() async {
+    if (!_isTripActive) return;
+    try {
+      final nativePts = await _locationService.getNativeTrackedWaypoints();
+      if (nativePts.isEmpty) return;
+
+      bool changed = false;
+      if (_currentWaypoints.isEmpty) {
+        _currentWaypoints = nativePts;
+        changed = true;
+      } else if (nativePts.length >= _currentWaypoints.length) {
+        _currentWaypoints = nativePts;
+        changed = true;
+      } else {
+        // Merge in case legacy memory list had initial points before upgrade
+        final existingTs = _currentWaypoints.map((w) => w['timestamp']?.toString() ?? '').toSet();
+        for (final p in nativePts) {
+          final ts = p['timestamp']?.toString() ?? '';
+          if (ts.isEmpty || !existingTs.contains(ts)) {
+            _currentWaypoints.add(p);
+            changed = true;
+          }
+        }
       }
 
-      final motion = await _motionService.getMotionSnapshot();
-      if (!_isTripActive) return;
-
-      final sample = GpsSample(
-        lat: pos.latitude,
-        lng: pos.longitude,
-        accuracy: pos.accuracy,
-        speedMps: pos.speed,
-        timestamp: pos.timestamp,
-        address: address,
-      );
-
-      final result = _movementFilter.evaluate(
-        sample: sample,
-        waypoints: _currentWaypoints,
-        motion: motion,
-      );
-
-      switch (result.decision) {
-        case MovementDecision.initialAnchor:
-          _currentWaypoints.addAll(result.addedWaypoints);
-          _liveDistance = 0.0;
-          _ensureActiveTripInList();
-          _saveActiveTripLocally();
-          notifyListeners();
-          break;
-
-        case MovementDecision.refinedAnchor:
-          _ensureActiveTripInList();
-          _saveActiveTripLocally();
-          notifyListeners();
-          break;
-
-        case MovementDecision.committed:
-          _liveDistance += result.addedKm;
-          _currentWaypoints.addAll(result.addedWaypoints);
-          _ensureActiveTripInList();
-          _saveActiveTripLocally();
-          notifyListeners();
-
-          // Periodically sync waypoints to server every 10 waypoints
-          if (_isTripActive && _activeTripId != null && _currentWaypoints.length % 10 == 0) {
-            _syncActiveWaypointsToServer();
-          }
-          break;
-
-        case MovementDecision.candidatePending:
-        case MovementDecision.rejectedStationary:
-        case MovementDecision.rejectedPoorAccuracy:
-        case MovementDecision.rejectedGlitch:
-          if (address != null && address.isNotEmpty) {
-            _saveActiveTripLocally();
-            notifyListeners();
-          }
-          break;
+      if (RouteMovementFilter.isStationarySpiderWeb(_currentWaypoints) && _currentWaypoints.isNotEmpty) {
+        _currentWaypoints = [_currentWaypoints.first];
+        _liveDistance = 0.0;
+      } else {
+        _liveDistance = _computeDistanceKm(_currentWaypoints);
       }
-    });
+
+      // Opportunistic reverse geocode for display (once at start or every 3 km)
+      if (_currentWaypoints.isNotEmpty) {
+        final last = _currentWaypoints.last;
+        final lat = (last['lat'] as num?)?.toDouble() ?? 0.0;
+        final lng = (last['lng'] as num?)?.toDouble() ?? 0.0;
+        if (lat != 0.0 && lng != 0.0 && _locationService.shouldGeocode(lat, lng)) {
+          _locationService.markGeocoded(lat, lng);
+          _locationService.getAddressFromLatLng(lat, lng).then((addr) {
+            if (addr.isNotEmpty && addr != 'Address not found' && addr != 'Failed to get address') {
+              _currentAddress = addr;
+              _saveActiveTripLocally();
+              notifyListeners();
+            }
+          }).catchError((_) {});
+        }
+      }
+
+      if (changed) {
+        _ensureActiveTripInList();
+        await _saveActiveTripLocally();
+        notifyListeners();
+
+        // Sync active track to server every 10 new waypoints
+        if (_activeTripId != null &&
+            _currentWaypoints.length >= 10 &&
+            _currentWaypoints.length - _lastSyncedServerCount >= 10) {
+          _lastSyncedServerCount = _currentWaypoints.length;
+          _syncActiveWaypointsToServer();
+        }
+      }
+    } catch (e) {
+      debugPrint('syncNativeWaypoints error: $e');
+    }
   }
 
   Future<void> _syncActiveWaypointsToServer() async {
@@ -298,11 +336,11 @@ class TripProvider with ChangeNotifier {
         _miscRemarks += '$type: $remarks ($amount) | ';
         _miscBillUrl = imageUrl;
       }
-      
+
       _ensureActiveTripInList();
       await _saveActiveTripLocally();
       notifyListeners();
-      
+
       if (_isTripActive && _activeTripId != null) {
         try {
           final payload = {
@@ -346,11 +384,11 @@ class TripProvider with ChangeNotifier {
         _miscRemarks = remarks;
         _miscBillUrl = imageUrl;
       }
-      
+
       _ensureActiveTripInList();
       await _saveActiveTripLocally();
       notifyListeners();
-      
+
       if (_isTripActive && _activeTripId != null) {
         try {
           final payload = {
@@ -439,16 +477,14 @@ class TripProvider with ChangeNotifier {
       if (serverTrips.isNotEmpty) {
         _trips = serverTrips;
       }
-      
+
       // Look for any active trip on server
       TripLog? serverActiveTrip;
       for (final t in _trips) {
         if (t.status.toLowerCase() == 'active') {
-          // If this trip was just ended by user locally, do NOT re-activate it
           if (_justEndedTripId != null && (t.id == _justEndedTripId || t.id == null)) {
             continue;
           }
-          // If this trip is from yesterday or >16 hours old, it is STALE
           if (_isTripStale(t)) {
             debugPrint("Auto-retiring stale server active trip: ${t.id} from ${t.date}");
             if (t.id != null && !t.id!.startsWith('offline_')) {
@@ -492,14 +528,13 @@ class TripProvider with ChangeNotifier {
             _miscRemarks = serverActiveTrip.miscRemarks;
           }
         }
-        _movementFilter.reset();
-        _startGpsTracker();
+        await _startNativeTrackingLoop();
         await _saveActiveTripLocally();
+      } else if (_isTripActive) {
+        await syncNativeWaypoints();
       }
 
-      // If active trip is in progress locally, guarantee it is at top of _trips
       _ensureActiveTripInList();
-
     } catch (e) {
       debugPrint("loadTrips error: $e");
     } finally {
@@ -513,14 +548,15 @@ class TripProvider with ChangeNotifier {
     notifyListeners();
     try {
       final tripIdToAbandon = _activeTripId;
-      _locationService.stopTracking();
-      _motionService.stopMonitoring();
-      _movementFilter.reset();
+      await _waypointSub?.cancel();
+      _waypointSub = null;
+      await _locationService.stopPersistentTrackingService(clearTrack: true);
       _isTripActive = false;
       _activeTripId = null;
       _activeTripStartedAt = null;
       _currentWaypoints = [];
       _liveDistance = 0.0;
+      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _startReading = '0';
       _startOdometerImageUrl = '';
@@ -529,7 +565,7 @@ class TripProvider with ChangeNotifier {
       _miscRemarks = '';
       _fuelBillUrl = null;
       _miscBillUrl = null;
-      
+
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_activeTripPrefsKey);
 
@@ -542,7 +578,7 @@ class TripProvider with ChangeNotifier {
           });
         } catch (_) {}
       }
-      
+
       _trips.removeWhere((t) => t.status.toLowerCase() == 'active' || t.id == tripIdToAbandon);
     } catch (e) {
       debugPrint("Error abandoning trip: $e");
@@ -565,15 +601,16 @@ class TripProvider with ChangeNotifier {
       _miscRemarks = '';
       _fuelBillUrl = null;
       _miscBillUrl = null;
-      _movementFilter.reset();
       _currentWaypoints = [];
       _liveDistance = 0.0;
+      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _isTripActive = true;
       _activeTripStartedAt = DateTime.now();
 
-      // Local active trip ID
       _activeTripId = 'trip_${DateTime.now().millisecondsSinceEpoch}';
+
+      await _locationService.clearNativeTrack();
 
       // Immediately capture start GPS coordinates
       Position? startPos = await _locationService.getCurrentPositionSafe();
@@ -588,11 +625,10 @@ class TripProvider with ChangeNotifier {
         });
       }
 
-      // Save locally FIRST before network
       await _saveActiveTripLocally();
-      
-      // Start GPS Engine
-      _startGpsTracker();
+
+      // Start sticky low-memory native Android tracking service
+      await _startNativeTrackingLoop(seedStartPos: startPos);
 
       final payload = {
         'user_id': _authProvider?.user?.id ?? '',
@@ -603,13 +639,13 @@ class TripProvider with ChangeNotifier {
         if (startPos != null) 'start_lat': startPos.latitude,
         if (startPos != null) 'start_lng': startPos.longitude,
       };
-      
+
       final activeTrip = await _tripService.saveTrip(payload);
       if (activeTrip.id != null && !activeTrip.id!.startsWith('offline_')) {
         _activeTripId = activeTrip.id;
         await _saveActiveTripLocally();
       }
-      
+
       _ensureActiveTripInList();
 
       _isLoading = false;
@@ -620,7 +656,7 @@ class TripProvider with ChangeNotifier {
       _ensureActiveTripInList();
       _isLoading = false;
       notifyListeners();
-      return true; // Still true locally so the user can continue their shift!
+      return true;
     }
   }
 
@@ -628,7 +664,9 @@ class TripProvider with ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
-      // Capture end GPS coordinate before stopping tracking
+      // CRITICAL: Recover all waypoints recorded by native sticky service (even if UI app was closed mid-trip)
+      await syncNativeWaypoints();
+
       final motion = await _motionService.getMotionSnapshot();
       Position? endPos = await _locationService.getCurrentPositionSafe();
       if (endPos != null) {
@@ -641,7 +679,6 @@ class TripProvider with ChangeNotifier {
             endPos.latitude,
             endPos.longitude,
           );
-          // Avoid adding an indoor stationary drift jump right on End Shift tap
           if (dist < 15.0 || (motion.isPhysicallyStill && dist < 120.0) || (dist < 120.0 && endPos.accuracy > 45.0)) {
             appendEnd = false;
           }
@@ -657,9 +694,10 @@ class TripProvider with ChangeNotifier {
           });
         }
       }
-      _locationService.stopTracking();
-      _motionService.stopMonitoring();
-      _movementFilter.reset();
+
+      await _waypointSub?.cancel();
+      _waypointSub = null;
+      await _locationService.stopPersistentTrackingService(clearTrack: true);
 
       _justEndedTripId = _activeTripId;
 
@@ -686,18 +724,18 @@ class TripProvider with ChangeNotifier {
         'misc_particulars': _miscRemarks.isEmpty ? 'Ended via app' : _miscRemarks,
       };
 
-      // Mark trip inactive locally FIRST to guarantee UI never resurrects it
       _isTripActive = false;
       _activeTripStartedAt = null;
       await _saveActiveTripLocally();
 
       final completedTrip = await _tripService.saveTrip(payload);
-      
+
       _trips.removeWhere((t) => t.id == _activeTripId || (t.id != null && t.id == completedTrip.id) || t.status.toLowerCase() == 'active');
       _trips.insert(0, completedTrip);
-      
+
       _currentWaypoints = [];
       _liveDistance = 0.0;
+      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _fuelAmount = 0.0;
       _miscAmount = 0.0;
@@ -708,7 +746,6 @@ class TripProvider with ChangeNotifier {
       _isLoading = false;
       notifyListeners();
 
-      // Refresh from server
       loadTrips();
       return true;
     } catch (e) {
@@ -720,5 +757,11 @@ class TripProvider with ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  @override
+  void dispose() {
+    _waypointSub?.cancel();
+    super.dispose();
   }
 }

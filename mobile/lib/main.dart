@@ -8,6 +8,9 @@ import 'screens/home_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Cap in-memory image/tile cache to prevent Android Low Memory Killer crashes on field phones
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 30 * 1024 * 1024;
+  PaintingBinding.instance.imageCache.maximumSize = 50;
   
   final authProvider = AuthProvider();
   await authProvider.init();
