@@ -59,7 +59,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Automatic Offline & App-Closed Notifications for both Agent App and Admin Panel, live Admin heartbeat monitoring, crash-proof background GPS & anti-drift fixes.',
+        releaseNotes: 'Signed with Dhanpurna Release Certificate, unique com.dhanpurna.fuelapp App ID, HTTPS-only hardening, Offline/App-Closed alerts & sticky GPS tracking.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

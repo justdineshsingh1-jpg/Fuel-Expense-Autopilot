@@ -27,8 +27,8 @@ class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.dhanpurna.fuelapp/system');
 
   // Fallback constants synced with pubspec.yaml (overridden dynamically via Android PackageInfo)
-  static const int fallbackBuildNumber = 12;
-  static const String fallbackVersionName = '1.0.11';
+  static const int fallbackBuildNumber = 13;
+  static const String fallbackVersionName = '1.0.12';
 
   static int _currentBuildNumber = fallbackBuildNumber;
   static String _currentVersionName = fallbackVersionName;
