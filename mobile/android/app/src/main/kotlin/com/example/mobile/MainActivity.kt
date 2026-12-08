@@ -193,6 +193,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (TrackerEngine.isActive(applicationContext)) {
+            val svcIntent = Intent(applicationContext, PersistentLocationService::class.java).apply {
+                action = PersistentLocationService.ACTION_START
+            }
+            try {
+                ContextCompat.startForegroundService(applicationContext, svcIntent)
+            } catch (_: Exception) {}
+        }
+    }
+
     override fun onDestroy() {
         unregisterWaypointBroadcast()
         super.onDestroy()

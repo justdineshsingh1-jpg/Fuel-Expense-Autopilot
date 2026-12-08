@@ -49,10 +49,59 @@ class PersistentLocationService : Service(), SensorEventListener {
         const val NOTIFICATION_ID = 7701
         const val OFFLINE_NOTIFICATION_ID = 7703
         const val APP_CLOSED_NOTIFICATION_ID = 7704
+        const val BLOCKED_NOTIFICATION_ID = 7705
         const val ACTION_START = "com.dhanpurna.fuelapp.ACTION_START_TRACKING"
         const val ACTION_STOP = "com.dhanpurna.fuelapp.ACTION_STOP_TRACKING"
         const val ACTION_WAYPOINT_ADDED = "com.dhanpurna.fuelapp.WAYPOINT_ADDED"
         const val ACTION_NETWORK_STATUS = "com.dhanpurna.fuelapp.NETWORK_STATUS"
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+
+        fun showTrackingBlockedNotification(context: Context) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) return
+                }
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val alertsChannel = NotificationChannel(
+                        ALERTS_CHANNEL_ID,
+                        "Offline & App Closure Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Alerts if internet goes offline or the app closes mid-shift"
+                    }
+                    nm.createNotificationChannel(alertsChannel)
+                }
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                val pi = launchIntent?.let {
+                    PendingIntent.getActivity(
+                        context,
+                        7705,
+                        it,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }
+                val body = "Phone restricted background GPS after closing app. Tap to reopen Fuel App immediately so your route records accurately."
+                val notif = NotificationCompat.Builder(context, ALERTS_CHANNEL_ID)
+                    .setContentTitle("GPS Paused — Tap to Reopen Fuel App")
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .apply {
+                        if (pi != null) setContentIntent(pi)
+                    }
+                    .build()
+                nm.notify(BLOCKED_NOTIFICATION_ID, notif)
+            } catch (_: Exception) {}
+        }
     }
 
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -115,11 +164,15 @@ class PersistentLocationService : Service(), SensorEventListener {
             return START_NOT_STICKY
         }
 
+        isServiceRunning = true
+        cancelNotification(BLOCKED_NOTIFICATION_ID)
         startAsForeground()
         startHardwareSensors()
         startLocationUpdates()
         startNetworkMonitor()
         startWatchdog()
+        TrackingWatchdogJobService.ensurePeriodicWatchdog(applicationContext)
+        requestSingleFreshFix(confirmSingleMacro = true)
         if (lastHeartbeatMs == 0L && isNetworkAvailable(applicationContext)) {
             lastHeartbeatMs = System.currentTimeMillis()
             TrackerEngine.sendHeartbeatAsync(applicationContext)
@@ -135,14 +188,14 @@ class PersistentLocationService : Service(), SensorEventListener {
             // 1. Notify Agent immediately in Android notification tray
             showAlertNotification(
                 id = APP_CLOSED_NOTIFICATION_ID,
-                title = "Fuel App Closed — Tracking Still Active",
-                body = "Your shift is active. GPS route recording continues safely in the background. Tap to reopen."
+                title = "Fuel App Closed — Keep Background GPS On",
+                body = "Your shift is active. Do not force-stop the app; tap anytime to return."
             )
             // 2. Notify Admin Panel (queued automatically if agent is also offline)
             TrackerEngine.queueAlert(applicationContext, "app_closed")
             TrackerEngine.flushPendingAlertsAsync(applicationContext)
 
-            // 3. Schedule safety restart in case OEM tears down task
+            // 3. Schedule Doze-exempt alarm restart + JobScheduler safety recovery
             try {
                 val restartIntent = Intent(applicationContext, ServiceRestartReceiver::class.java)
                 val pi = PendingIntent.getBroadcast(
@@ -152,14 +205,21 @@ class PersistentLocationService : Service(), SensorEventListener {
                     PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1200L, pi)
+                val triggerAt = SystemClock.elapsedRealtime() + 1200L
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "onTaskRemoved restart schedule failed: ${e.message}")
             }
+            TrackingWatchdogJobService.scheduleImmediateRecovery(applicationContext)
         }
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         cleanupListeners()
         super.onDestroy()
     }
@@ -187,8 +247,14 @@ class PersistentLocationService : Service(), SensorEventListener {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "Missing location permission for foreground service: ${e.message}")
+        } catch (e: Exception) {
+            Log.e(TAG, "Foreground service start restriction: ${e.message}")
+            showTrackingBlockedNotification(applicationContext)
+            TrackerEngine.queueAlertThrottled(
+                applicationContext,
+                "app_closed",
+                "Phone restricted background GPS (${e.javaClass.simpleName}). Agent notified to reopen app."
+            )
         }
 
         try {
@@ -361,7 +427,7 @@ class PersistentLocationService : Service(), SensorEventListener {
         }
     }
 
-    private fun requestSingleFreshFix() {
+    private fun requestSingleFreshFix(confirmSingleMacro: Boolean = false) {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) return
@@ -372,7 +438,7 @@ class PersistentLocationService : Service(), SensorEventListener {
                 .addOnSuccessListener { loc ->
                     if (loc != null) {
                         lastLocationReceivedMs = System.currentTimeMillis()
-                        if (TrackerEngine.onNewLocation(applicationContext, loc)) {
+                        if (TrackerEngine.onNewLocation(applicationContext, loc, confirmSingleMacroFix = confirmSingleMacro)) {
                             sendBroadcast(Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName))
                         }
                     }
@@ -415,9 +481,12 @@ class PersistentLocationService : Service(), SensorEventListener {
     }
 
     private fun stopTrackingCleanly() {
+        isServiceRunning = false
         cleanupListeners()
+        TrackingWatchdogJobService.cancelAll(applicationContext)
         cancelNotification(OFFLINE_NOTIFICATION_ID)
         cancelNotification(APP_CLOSED_NOTIFICATION_ID)
+        cancelNotification(BLOCKED_NOTIFICATION_ID)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)

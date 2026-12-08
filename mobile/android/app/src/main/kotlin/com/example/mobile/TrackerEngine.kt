@@ -55,6 +55,7 @@ object TrackerEngine {
     @Volatile var motionWindowStartMs: Long = 0L
     @Volatile var lastConfirmedMotionMs: Long = 0L
     @Volatile var consecutiveSpikeCount: Int = 0
+    @Volatile var lastBlockedAlertMs: Long = 0L
     private val recentStepTimestamps = ArrayDeque<Long>()
 
     private data class CandidateFix(
@@ -178,7 +179,7 @@ object TrackerEngine {
         )
     }
 
-    fun onNewLocation(context: Context, loc: Location): Boolean {
+    fun onNewLocation(context: Context, loc: Location, confirmSingleMacroFix: Boolean = false): Boolean {
         val lat = loc.latitude
         val lng = loc.longitude
         val acc = loc.accuracy
@@ -218,8 +219,9 @@ object TrackerEngine {
             val deltaSec = kotlin.math.abs(timeMs - lastTimeMs) / 1000.0
 
             if (isPhysicallyStill) {
-                val clearHighSpeedVehicle = (speed >= 3.5f && acc <= 25f && distFromLast >= 35.0)
-                if (!clearHighSpeedVehicle) {
+                val clearHighSpeedVehicle = (speed >= 2.2f && acc <= 45f && distFromLast >= 40.0)
+                val clearMacroDisplacement = (distFromLast >= 140.0 && acc <= 65f)
+                if (!clearHighSpeedVehicle && !clearMacroDisplacement) {
                     pendingCandidate = null
                     return false
                 }
@@ -235,9 +237,13 @@ object TrackerEngine {
                 return false
             }
 
-            val isFastVehicle = speed >= 2.5f
-            if (!isFastVehicle && acc > 30f) {
-                return false
+            val isFastVehicle = speed >= 2.2f
+            val isMacroMove = distFromLast >= 80.0
+            if (!isFastVehicle) {
+                val maxAllowedAcc = if (isMacroMove) 65f else 30f
+                if (acc > maxAllowedAcc) {
+                    return false
+                }
             }
 
             val stepThreshold = if (isFastVehicle) {
@@ -251,7 +257,13 @@ object TrackerEngine {
                 return false
             }
 
-            if (speed >= 3.0f && acc <= 35f && distFromLast >= 25.0) {
+            if (confirmSingleMacroFix && distFromLast >= 250.0 && acc <= 55f) {
+                pendingCandidate = null
+                appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "transit")
+                return true
+            }
+
+            if (speed >= 2.8f && acc <= 40f && distFromLast >= 25.0) {
                 pendingCandidate = null
                 appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "transit")
                 return true
@@ -263,7 +275,8 @@ object TrackerEngine {
                 return false
             }
 
-            if (kotlin.math.abs(timeMs - cand.timeMs) > 90_000L) {
+            val maxCandAgeMs = if (isMacroMove) 300_000L else 90_000L
+            if (kotlin.math.abs(timeMs - cand.timeMs) > maxCandAgeMs) {
                 pendingCandidate = CandidateFix(lat, lng, acc, speed, timeMs)
                 return false
             }
@@ -366,6 +379,19 @@ object TrackerEngine {
     // ---------------------------------------------------------
     // ADMIN PANEL ALERTS & HEARTBEAT (QUEUED IF OFFLINE)
     // ---------------------------------------------------------
+
+    fun queueAlertThrottled(
+        context: Context,
+        eventType: String,
+        customMessage: String,
+        minIntervalMs: Long = 1_200_000L
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockedAlertMs < minIntervalMs) return
+        lastBlockedAlertMs = now
+        queueAlert(context, eventType, customMessage)
+        flushPendingAlertsAsync(context)
+    }
 
     fun queueAlert(context: Context, eventType: String, customMessage: String? = null) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

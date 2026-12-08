@@ -92,10 +92,12 @@ class RouteMovementFilter {
 
     // 3. Hardware Motion Gate (Prevents table / closed-building false movement):
     // If accelerometer confirms device has been motionless for >10s with <2 steps,
-    // lock at 0 movement unless undeniable high-speed outdoor transit is occurring.
+    // lock at 0 movement unless genuine outdoor road travel (>= 2.2 m/s vehicle or >= 140m macro displacement).
+    // Macro displacements still pass through 2-fix confirmation hysteresis so single cell glitches never commit.
     if (motion.isPhysicallyStill) {
-      final bool clearHighSpeedVehicle = (sample.speedMps >= 3.5 && sample.accuracy <= 25.0 && distFromLast >= 35.0);
-      if (!clearHighSpeedVehicle) {
+      final bool clearHighSpeedVehicle = (sample.speedMps >= 2.2 && sample.accuracy <= 45.0 && distFromLast >= 40.0);
+      final bool clearMacroDisplacement = (distFromLast >= 140.0 && sample.accuracy <= 65.0);
+      if (!clearHighSpeedVehicle && !clearMacroDisplacement) {
         _pendingCandidate = null;
         return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
       }
@@ -115,12 +117,13 @@ class RouteMovementFilter {
       return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
     }
 
-    final bool isFastVehicle = sample.speedMps >= 2.5;
+    final bool isFastVehicle = sample.speedMps >= 2.2;
+    final bool isMacroMove = distFromLast >= 80.0;
     if (!isFastVehicle) {
-      // Slow / walking / resuming from stop:
-      // Reject degraded indoor accuracy (> 30m). Walking outdoors under open sky has accuracy 3-25m.
-      const double maxWalkAccuracy = 30.0;
-      if (sample.accuracy > maxWalkAccuracy) {
+      // Allow <= 65m accuracy for macro road displacement (>= 80m, still confirmed by 2 fixes),
+      // while keeping strict <= 30m cap on short walking / indoor steps (< 80m).
+      final double maxAllowedAcc = isMacroMove ? 65.0 : 30.0;
+      if (sample.accuracy > maxAllowedAcc) {
         return (decision: MovementDecision.rejectedPoorAccuracy, addedWaypoints: const [], addedKm: 0.0);
       }
     }
@@ -138,8 +141,8 @@ class RouteMovementFilter {
       return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
     }
 
-    // 6. Highway Fast-Path (Crisp outdoor vehicle movement >= 3.0 m/s):
-    if (sample.speedMps >= 3.0 && sample.accuracy <= 35.0 && distFromLast >= 25.0) {
+    // 6. Highway Fast-Path (Crisp outdoor vehicle movement >= 2.8 m/s):
+    if (sample.speedMps >= 2.8 && sample.accuracy <= 40.0 && distFromLast >= 25.0) {
       _pendingCandidate = null;
       return (
         decision: MovementDecision.committed,
@@ -155,8 +158,9 @@ class RouteMovementFilter {
     }
 
     final candidate = _pendingCandidate!;
-    if (sample.timestamp.difference(candidate.timestamp).inSeconds.abs() > 90) {
-      // Previous candidate is stale (> 90s old); treat current as a fresh candidate
+    final int maxCandAgeSec = isMacroMove ? 300 : 90;
+    if (sample.timestamp.difference(candidate.timestamp).inSeconds.abs() > maxCandAgeSec) {
+      // Previous candidate is stale; treat current as a fresh candidate
       _pendingCandidate = sample;
       return (decision: MovementDecision.candidatePending, addedWaypoints: const [], addedKm: 0.0);
     }

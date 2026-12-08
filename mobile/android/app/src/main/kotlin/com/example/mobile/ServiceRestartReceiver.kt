@@ -13,7 +13,15 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             }
             try {
                 ContextCompat.startForegroundService(context, svcIntent)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                PersistentLocationService.showTrackingBlockedNotification(context)
+                TrackerEngine.queueAlertThrottled(
+                    context,
+                    "app_closed",
+                    "Phone blocked background GPS restart after app close (${e.javaClass.simpleName}). Agent notified to reopen app."
+                )
+                TrackingWatchdogJobService.scheduleImmediateRecovery(context)
+            }
         }
     }
 }

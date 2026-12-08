@@ -59,7 +59,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Signed with Dhanpurna Release Certificate, unique com.dhanpurna.fuelapp App ID, HTTPS-only hardening, Offline/App-Closed alerts & sticky GPS tracking.',
+        releaseNotes: 'Fixes multi-KM road tracking when phone sleeps in pocket, adds Android JobScheduler + Doze-exempt background GPS recovery, and alerts agent immediately if OS restricts tracking.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

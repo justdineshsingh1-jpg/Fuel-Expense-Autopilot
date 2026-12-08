@@ -375,5 +375,65 @@ void main() {
       ];
       expect(RouteMovementFilter.isStationarySpiderWeb(realShortWalk), isFalse);
     });
+
+    test('Pocket / smooth-mount road travel (3+ KM, acc 42m, isPhysicallyStill) still records full route', () {
+      final filter = RouteMovementFilter();
+      final List<Map<String, dynamic>> waypoints = [];
+      double totalKm = 0.0;
+      DateTime t = DateTime(2026, 12, 7, 13, 0, 0);
+
+      // Simulate accelerometer throttled / smooth handlebar mount reporting motionless
+      const throttledSensor = MotionSnapshot(
+        sensorActive: true,
+        secondsSinceMotion: 180,
+        recentSteps: 0,
+      );
+
+      // 1. Start at Tinsukia office
+      waypoints.addAll(filter.evaluate(
+        sample: GpsSample(lat: 27.488717, lng: 95.356971, accuracy: 4.0, speedMps: 0.2, timestamp: t),
+        waypoints: waypoints,
+        motion: throttledSensor,
+      ).addedWaypoints);
+      expect(waypoints.length, equals(1));
+
+      // 2. Single stray 180m cell bounce while still at office -> must NOT commit
+      t = t.add(const Duration(seconds: 15));
+      filter.evaluate(
+        sample: GpsSample(lat: 27.490300, lng: 95.356971, accuracy: 48.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: throttledSensor,
+      );
+      t = t.add(const Duration(seconds: 12));
+      final snapBack = filter.evaluate(
+        sample: GpsSample(lat: 27.488725, lng: 95.356975, accuracy: 10.0, speedMps: 0.0, timestamp: t),
+        waypoints: waypoints,
+        motion: throttledSensor,
+      );
+      expect(snapBack.addedWaypoints, isEmpty);
+      expect(waypoints.length, equals(1));
+
+      // 3. Genuine 3+ KM highway ride with 42m pocket accuracy & missing speed (0.0 m/s) or slow 2.5 m/s
+      final coords = [
+        (27.4910, 95.3500, 42.0, 0.0),  // ~730m W -> enters candidate
+        (27.4915, 95.3490, 40.0, 0.0),  // ~115m further -> confirms candidate!
+        (27.4945, 95.3400, 38.0, 2.5),  // slow city traffic (2.5 m/s, 38m acc)
+        (27.4950, 95.3390, 36.0, 2.5),  // confirms
+        (27.498374, 95.327317, 15.0, 8.0), // reaches Dihingia Gaon highway speed
+      ];
+      for (final c in coords) {
+        t = t.add(const Duration(seconds: 40));
+        final res = filter.evaluate(
+          sample: GpsSample(lat: c.$1, lng: c.$2, accuracy: c.$3, speedMps: c.$4, timestamp: t),
+          waypoints: waypoints,
+          motion: throttledSensor,
+        );
+        waypoints.addAll(res.addedWaypoints);
+        totalKm += res.addedKm;
+      }
+
+      expect(waypoints.length, greaterThanOrEqualTo(4));
+      expect(totalKm, greaterThan(2.5));
+    });
   });
 }
