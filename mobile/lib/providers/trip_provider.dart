@@ -270,6 +270,9 @@ class TripProvider with ChangeNotifier {
           _locationService.getAddressFromLatLng(lat, lng).then((addr) {
             if (addr.isNotEmpty && addr != 'Address not found' && addr != 'Failed to get address') {
               _currentAddress = addr;
+              if (_currentWaypoints.isNotEmpty) {
+                _currentWaypoints.last['address'] = addr;
+              }
               _saveActiveTripLocally();
               notifyListeners();
             }
@@ -724,6 +727,9 @@ class TripProvider with ChangeNotifier {
       _waypointSub = null;
       await _locationService.stopPersistentTrackingService(clearTrack: true);
 
+      // Collect 3 to 5 evenly distance-spaced location addresses across the route before upload
+      await _enrichSampledRouteAddresses(endReading);
+
       _justEndedTripId = _activeTripId;
 
       final payload = {
@@ -782,6 +788,46 @@ class TripProvider with ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  Future<void> _enrichSampledRouteAddresses(String endReadingStr) async {
+    if (_currentWaypoints.isEmpty) return;
+    try {
+      final double startR = double.tryParse(_startReading) ?? 0.0;
+      final double endR = double.tryParse(endReadingStr) ?? startR;
+      final double claimedKm = endR >= startR ? (endR - startR) : _liveDistance;
+      final indices = RouteMovementFilter.pickDistanceSampledIndices(
+        _currentWaypoints,
+        fallbackKm: claimedKm > 0 ? claimedKm : _liveDistance,
+      );
+
+      final List<Future<void>> tasks = [];
+      for (final idx in indices) {
+        final wp = _currentWaypoints[idx];
+        final existingAddr = wp['address']?.toString().trim() ?? '';
+        if (existingAddr.isNotEmpty) continue;
+        final lat = (wp['lat'] as num?)?.toDouble() ?? 0.0;
+        final lng = (wp['lng'] as num?)?.toDouble() ?? 0.0;
+        if (lat == 0.0 || lng == 0.0) continue;
+
+        tasks.add(
+          _locationService.getAddressFromLatLng(lat, lng).then((addr) {
+            if (addr.isNotEmpty &&
+                addr != 'Address not found' &&
+                addr != 'Failed to get address') {
+              wp['address'] = addr;
+            }
+          }).catchError((_) {}),
+        );
+      }
+
+      if (tasks.isNotEmpty) {
+        await Future.wait(tasks).timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => [],
+        );
+      }
+    } catch (_) {}
   }
 
   @override

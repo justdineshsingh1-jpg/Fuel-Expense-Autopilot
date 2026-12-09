@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
 
 export const dynamic = 'force-dynamic';
 
@@ -402,6 +403,10 @@ export async function POST(request: Request) {
           await supabaseAdmin.storage
             .from('fuel-receipts')
             .upload(`map_history/${body.user_id}_${logDate}.json`, mapBuffer, { contentType: 'application/json', upsert: true });
+
+          if (tripIdKey) {
+            await updateCachedTripLocation(tripIdKey, body.waypoints, claimedDistance);
+          }
         } catch (storageErr) {
           console.error("Storage upload error for map_history:", storageErr);
         }

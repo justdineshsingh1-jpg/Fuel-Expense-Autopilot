@@ -251,4 +251,73 @@ class RouteMovementFilter {
     }
     return false;
   }
+
+  /// Selects 3 to 5 evenly distance-spaced waypoint indices across a trip
+  /// (e.g., ~24 KM -> 4 stops ~6 KM apart; ~40 KM -> 4 stops ~8-10 KM apart; >42 KM -> 5 stops).
+  static List<int> pickDistanceSampledIndices(
+    List<Map<String, dynamic>> waypoints, {
+    double fallbackKm = 0.0,
+  }) {
+    if (waypoints.isEmpty) return const [];
+    if (waypoints.length == 1) return const [0];
+
+    final List<double> cumKm = List<double>.filled(waypoints.length, 0.0);
+    for (int i = 1; i < waypoints.length; i++) {
+      final p1 = waypoints[i - 1];
+      final p2 = waypoints[i];
+      final lat1 = (p1['lat'] as num?)?.toDouble() ?? 0.0;
+      final lng1 = (p1['lng'] as num?)?.toDouble() ?? 0.0;
+      final lat2 = (p2['lat'] as num?)?.toDouble() ?? 0.0;
+      final lng2 = (p2['lng'] as num?)?.toDouble() ?? 0.0;
+      if (lat1 != 0.0 && lng1 != 0.0 && lat2 != 0.0 && lng2 != 0.0) {
+        cumKm[i] = cumKm[i - 1] + distanceMeters(lat1, lng1, lat2, lng2) / 1000.0;
+      } else {
+        cumKm[i] = cumKm[i - 1];
+      }
+    }
+
+    final double routeKm = cumKm.last;
+    final double effectiveKm = routeKm > 0.5 ? routeKm : fallbackKm;
+
+    int targetCount = 3;
+    if (effectiveKm < 2.0) {
+      targetCount = 2;
+    } else if (effectiveKm < 20.0) {
+      targetCount = 3;
+    } else if (effectiveKm <= 42.0) {
+      targetCount = 4;
+    } else {
+      targetCount = 5;
+    }
+    targetCount = math.min(targetCount, waypoints.length);
+
+    final List<int> picked = [];
+    if (routeKm < 0.5) {
+      for (int k = 0; k < targetCount; k++) {
+        final int idx = math.min(
+          waypoints.length - 1,
+          ((k * (waypoints.length - 1)) / math.max(1, targetCount - 1)).round(),
+        );
+        if (!picked.contains(idx)) picked.add(idx);
+      }
+      return picked;
+    }
+
+    for (int k = 0; k < targetCount; k++) {
+      final double targetD = (routeKm * k) / math.max(1, targetCount - 1);
+      int bestIdx = 0;
+      double bestDiff = double.infinity;
+      for (int i = 0; i < cumKm.length; i++) {
+        final double diff = (cumKm[i] - targetD).abs();
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      if (!picked.contains(bestIdx)) {
+        picked.add(bestIdx);
+      }
+    }
+    return picked;
+  }
 }

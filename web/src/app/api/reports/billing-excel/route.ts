@@ -6,6 +6,7 @@ import {
   generateBillingExcelBuffer,
   RawTripRow,
 } from '@/lib/billingExcel';
+import { resolveMissingTripLocations } from '@/lib/routeLocationResolver';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +44,7 @@ async function fetchAllTripsInRange(
     let query = supabaseAdmin
       .from('trip_logs')
       .select(
-        'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, fuel_liters, fuel_bill_url, misc_amount, misc_particulars, misc_bill_url, approval_status, users (full_name, employee_code, department, vehicle_details)'
+        'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, fuel_liters, fuel_bill_url, misc_amount, misc_particulars, misc_bill_url, approval_status, start_lat, start_lng, end_lat, end_lng, users (full_name, employee_code, department, vehicle_details)'
       )
       .gte('log_date', fromDate)
       .lte('log_date', toDate)
@@ -241,6 +242,17 @@ export async function GET(request: Request) {
         fuelPrice,
         summary,
       });
+    }
+
+    // Populate 3-to-5 distance-sampled location names before building Excel (skipped on preview for 0ms lag)
+    if (!previewOnly && trips.length > 0) {
+      const locationMap = await resolveMissingTripLocations(trips, scopeParam === 'agent' ? 40 : 25);
+      for (const t of trips) {
+        const resolvedLoc = locationMap.get(t.id);
+        if (resolvedLoc) {
+          t.locationText = resolvedLoc;
+        }
+      }
     }
 
     const { buffer } = await generateBillingExcelBuffer({

@@ -23,6 +23,7 @@ export interface RawTripRow {
   misc_amount?: number | string | null;
   misc_particulars?: string | null;
   misc_bill_url?: string | null;
+  locationText?: string | null;
   approval_status?: string | null;
   users?: {
     full_name?: string | null;
@@ -68,11 +69,21 @@ const MED_BOTTOM_BORDER: Partial<ExcelJS.Borders> = {
 };
 
 function getLocationText(row: RawTripRow): string {
+  const resolved = (row.locationText || '').trim();
+  if (resolved) return resolved;
   const part = (row.misc_particulars || '').trim();
   if (part && !part.toLowerCase().includes('ended via app')) {
     return part;
   }
   return 'Field Operations';
+}
+
+function getParticularText(row: RawTripRow): string {
+  const part = (row.misc_particulars || '').trim();
+  if (part && !part.toLowerCase().includes('ended via app')) {
+    return part;
+  }
+  return 'Misc / Servicing';
 }
 
 function getClaimedKm(row: RawTripRow): number {
@@ -209,7 +220,7 @@ function populateAgentSheets(
     if (miscAmt > 0) {
       expenseRows.push({
         date: dStr,
-        particulars: getLocationText(t) !== 'Field Operations' ? getLocationText(t) : 'Misc / Servicing',
+        particulars: getParticularText(t),
         mode: 'Cash/ Bike',
         purpose: 'Official',
         amount: miscAmt,
@@ -386,27 +397,29 @@ function populateAgentSheets(
   });
 
   logSheet.columns = [
-    { key: 'date', width: 14 },
-    { key: 'start', width: 15 },
-    { key: 'end', width: 15 },
-    { key: 'dist', width: 16 },
-    { key: 'location', width: 44 },
-    { key: 'fuel', width: 20 },
+    { key: 'date', width: 17 },
+    { key: 'start', width: 14 },
+    { key: 'end', width: 14 },
+    { key: 'dist', width: 15 },
+    { key: 'location', width: 54 },
+    { key: 'fuel', width: 28 },
   ];
 
   // Row 1: Employee Name & Period
   logSheet.getCell('A1').value = 'Employee Name:';
   logSheet.getCell('A1').font = { name: 'Arial', size: 10.5, bold: true };
+  logSheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
   logSheet.mergeCells('B1:D1');
   logSheet.getCell('B1').value = `${agentMeta.fullName.toUpperCase()} (${agentMeta.employeeCode})`;
-  logSheet.getCell('B1').font = { name: 'Arial', size: 10.5, bold: true };
+  logSheet.getCell('B1').font = { name: 'Arial', size: 10, bold: true };
+  logSheet.getCell('B1').alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
   logSheet.getCell('E1').value = 'Period:';
   logSheet.getCell('E1').font = { name: 'Arial', size: 10.5, bold: true };
   logSheet.getCell('E1').alignment = { horizontal: 'right', vertical: 'middle' };
   logSheet.getCell('F1').value = `${formatDisplayDateDDMMYYYY(opts.fromDate)} to ${formatDisplayDateDDMMYYYY(opts.toDate)}`;
   logSheet.getCell('F1').font = { name: 'Arial', size: 10.5, bold: true };
   logSheet.getCell('F1').alignment = { horizontal: 'center', vertical: 'middle' };
-  logSheet.getRow(1).height = 20;
+  logSheet.getRow(1).height = 24;
 
   // Row 2: Column Headers
   const logHeader = logSheet.getRow(2);
@@ -437,7 +450,7 @@ function populateAgentSheets(
     if (lr.fuelRemark !== '-') {
       r.getCell(6).font = { name: 'Arial', size: 10, bold: true };
     }
-    r.height = 18;
+    r.height = lr.location.length > 52 ? 28 : 19;
     logRowIdx++;
   }
 
@@ -794,8 +807,8 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
     { key: 'endR', width: 14 },
     { key: 'odoKm', width: 14 },
     { key: 'gpsKm', width: 14 },
-    { key: 'location', width: 38 },
-    { key: 'fuelRemark', width: 18 },
+    { key: 'location', width: 48 },
+    { key: 'fuelRemark', width: 20 },
     { key: 'status', width: 16 },
   ];
   logAllSheet.mergeCells('A1:J1');

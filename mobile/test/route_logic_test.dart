@@ -435,5 +435,31 @@ void main() {
       expect(waypoints.length, greaterThanOrEqualTo(4));
       expect(totalKm, greaterThan(2.5));
     });
+
+    test('Distance location sampler selects 3-to-5 evenly spaced waypoints (~6-8 KM spacing)', () {
+      // Simulate 40 KM linear route across 41 points (~1 KM apart)
+      final route40km = List<Map<String, dynamic>>.generate(41, (i) {
+        return {
+          'lat': 27.4887 + (i * 0.009), // ~1.0 KM north per step
+          'lng': 95.3570,
+        };
+      });
+      final idx40 = RouteMovementFilter.pickDistanceSampledIndices(route40km, fallbackKm: 40);
+      expect(idx40.length, equals(4));
+      expect(idx40.first, equals(0));
+      expect(idx40.last, equals(40));
+
+      // Simulate 24 KM route -> 4 points (~6-8 KM apart)
+      final route24km = route40km.sublist(0, 25);
+      final idx24 = RouteMovementFilter.pickDistanceSampledIndices(route24km, fallbackKm: 24);
+      expect(idx24.length, equals(4));
+
+      // Simulate 55 KM route -> 5 points
+      final route55km = List<Map<String, dynamic>>.generate(56, (i) {
+        return {'lat': 27.4887 + (i * 0.009), 'lng': 95.3570};
+      });
+      final idx55 = RouteMovementFilter.pickDistanceSampledIndices(route55km, fallbackKm: 55);
+      expect(idx55.length, equals(5));
+    });
   });
 }

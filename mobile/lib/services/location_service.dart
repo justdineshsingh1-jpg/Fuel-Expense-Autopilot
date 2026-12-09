@@ -158,14 +158,22 @@ class LocationService {
 
   Future<String> getAddressFromLatLng(double lat, double lng) async {
     try {
-      List<Placemark> placemarks = await placemarkFromCoordinates(lat, lng);
+      List<Placemark> placemarks = await placemarkFromCoordinates(lat, lng)
+          .timeout(const Duration(seconds: 3));
       if (placemarks.isNotEmpty) {
         Placemark place = placemarks[0];
-        List<String> parts = [];
-        if (place.street != null && place.street!.isNotEmpty) parts.add(place.street!);
-        if (place.subLocality != null && place.subLocality!.isNotEmpty) parts.add(place.subLocality!);
-        if (place.locality != null && place.locality!.isNotEmpty) parts.add(place.locality!);
-        return parts.join(', ');
+        final List<String> parts = [];
+        void addUnique(String? val) {
+          final v = val?.trim() ?? '';
+          if (v.isNotEmpty && !parts.any((e) => e.toLowerCase() == v.toLowerCase())) {
+            parts.add(v);
+          }
+        }
+        addUnique(place.subLocality);
+        addUnique(place.locality);
+        if (parts.isEmpty) addUnique(place.street);
+        if (parts.isEmpty) addUnique(place.subAdministrativeArea);
+        if (parts.isNotEmpty) return parts.join(', ');
       }
       return 'Address not found';
     } catch (e) {
