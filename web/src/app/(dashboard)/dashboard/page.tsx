@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import Link from 'next/link';
 import { StatsCard } from '@/components/ui/StatsCard';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { useAuthStore } from '@/lib/store';
@@ -16,7 +17,8 @@ import {
   Play,
   Square,
   X,
-  Loader2
+  Loader2,
+  FileSpreadsheet
 } from 'lucide-react';
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -915,8 +917,15 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-gray-900">Executive Dashboard</h1>
+        <Link
+          href="/accounts/export"
+          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors"
+        >
+          <FileSpreadsheet className="h-4 w-4" />
+          Billing Data Download (.xlsx)
+        </Link>
       </div>
 
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">

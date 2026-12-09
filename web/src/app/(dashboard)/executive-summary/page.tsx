@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
@@ -155,9 +156,14 @@ export default function ExecutiveSummaryPage() {
           <h2 className="text-2xl font-bold tracking-tight text-gray-900">Executive Summary</h2>
           <p className="text-gray-500">Company-wide fuel expense overview for Managing Director approval.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Link href="/accounts/export">
+            <Button className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
+              <FileSpreadsheet className="mr-2 h-4 w-4" /> Billing Data Download (.xlsx)
+            </Button>
+          </Link>
           <Button variant="outline" onClick={handleExportExcel} className="border-green-200 text-green-700 hover:bg-green-50">
-            <FileSpreadsheet className="mr-2 h-4 w-4" /> Export Excel
+            <FileSpreadsheet className="mr-2 h-4 w-4" /> Quick Summary Excel
           </Button>
           <Button variant="outline" onClick={handleExportPDF}>
             Export PDF

@@ -13,7 +13,7 @@ import { useAuthStore } from '@/lib/store';
 import { 
   ChevronDown, ChevronUp, Search, CheckCircle, XCircle, 
   CornerUpLeft, Flag, Camera, Download, AlertTriangle, FileText,
-  Zap, ShieldCheck, ArrowUpRight, Sparkles, RefreshCw, Filter, Layers
+  Zap, ShieldCheck, ArrowUpRight, Sparkles, RefreshCw, Filter, Layers, FileSpreadsheet
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
@@ -390,6 +390,12 @@ export default function ApprovalsPage() {
               </Button>
             </div>
           )}
+
+          <Link href="/accounts/export">
+            <Button variant="outline" size="sm" className="whitespace-nowrap bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-semibold">
+              <FileSpreadsheet className="h-4 w-4 mr-1.5 text-emerald-600" /> Billing Excel (.xlsx)
+            </Button>
+          </Link>
 
           <Button variant="outline" size="sm" onClick={downloadMonthlyReport} className="whitespace-nowrap">
             <Download className="h-4 w-4 mr-1.5" /> Export Conveyance

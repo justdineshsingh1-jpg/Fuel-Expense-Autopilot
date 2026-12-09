@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu, Bell, LogOut, WifiOff, PowerOff, Wifi, CheckCheck } from 'lucide-react';
+import Link from 'next/link';
+import { Menu, Bell, LogOut, WifiOff, PowerOff, Wifi, CheckCheck, FileSpreadsheet } from 'lucide-react';
 import { useAuthStore, useUIStore } from '@/lib/store';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
@@ -121,7 +122,17 @@ export function TopBar() {
             {user ? `${user.department} Portal` : 'Portal'}
           </h1>
         </div>
-        <div className="flex items-center gap-x-4 lg:gap-x-6">
+        <div className="flex items-center gap-x-3 lg:gap-x-5">
+          {user && user.role !== 'field_agent' && (
+            <Link
+              href="/accounts/export"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+              <span className="hidden md:inline">Billing Excel (.xlsx)</span>
+              <span className="md:hidden">Excel</span>
+            </Link>
+          )}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
