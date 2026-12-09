@@ -362,6 +362,12 @@ export default function AccountsPage() {
             </Button>
           )}
 
+          <Link href="/accounts/export">
+            <Button variant="outline" size="sm" className="text-xs font-semibold whitespace-nowrap bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100">
+              <FileSpreadsheet className="h-4 w-4 mr-1.5 text-emerald-600" /> Billing Excel (.xlsx)
+            </Button>
+          </Link>
+
           <Button 
             variant="outline" 
             size="sm" 

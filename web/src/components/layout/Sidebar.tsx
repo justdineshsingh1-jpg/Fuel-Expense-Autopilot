@@ -36,21 +36,24 @@ export function Sidebar() {
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Flag Review', href: '/flags', icon: Flag },
+      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     manager: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Flag Review', href: '/flags', icon: Flag },
+      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     managing_director: [
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Executive Summary', href: '/executive-summary', icon: PieChart },
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'Flag Review', href: '/flags', icon: Flag },
+      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     accounts: [
       { name: 'Reconciliation Queue', href: '/accounts', icon: Briefcase },
-      { name: 'Export Center', href: '/accounts/export', icon: DownloadCloud },
+      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
     ]
   };
