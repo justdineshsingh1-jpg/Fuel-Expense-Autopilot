@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
+import { getAllConfiguredDbNodes, getOrderedDbWriteTargets } from '@/lib/failoverManager';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,29 +73,47 @@ export async function GET(request: Request) {
       }
     }
 
-    let query = supabaseAdmin
-      .from('trip_logs')
-      .select('*, users (full_name, employee_code, department)')
-      .order('created_at', { ascending: false });
-      
-    if (id) {
-      query = query.eq('id', id);
-    }
-    if (userId) {
-      query = query.eq('user_id', userId);
-    }
-    if (status && status !== 'all') {
-      if (status.includes(',')) {
-        query = query.in('approval_status', status.split(',').map((s: string) => s.trim()));
-      } else {
-        query = query.eq('approval_status', status);
-      }
-    }
+    const dbNodes = await getAllConfiguredDbNodes();
+    const merged: any[] = [];
+    const seen = new Set<string>();
 
-    const { data, error } = await query;
-    if (error) throw error;
-    
-    return NextResponse.json(id ? (data[0] || null) : data);
+    await Promise.allSettled(
+      dbNodes.map(async (node) => {
+        let query = node.client
+          .from('trip_logs')
+          .select('*, users (full_name, employee_code, department)')
+          .order('created_at', { ascending: false });
+
+        if (id) {
+          query = query.eq('id', id);
+        }
+        if (userId) {
+          query = query.eq('user_id', userId);
+        }
+        if (status && status !== 'all') {
+          if (status.includes(',')) {
+            query = query.in('approval_status', status.split(',').map((s: string) => s.trim()));
+          } else {
+            query = query.eq('approval_status', status);
+          }
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          if (node.id === 'primary' && dbNodes.length === 1) throw error;
+          return;
+        }
+        for (const row of data || []) {
+          if (!seen.has(row.id)) {
+            seen.add(row.id);
+            merged.push(row);
+          }
+        }
+      })
+    );
+
+    merged.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    return NextResponse.json(id ? (merged[0] || null) : merged);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -248,12 +267,22 @@ export async function POST(request: Request) {
         updated_at: new Date().toISOString()
       };
       
-      const { data, error } = await supabaseAdmin
-        .from('trip_logs')
-        .insert([sanitize(startData)])
-        .select();
-      if (error) throw error;
-      return NextResponse.json(data[0]);
+      const writeTargets = await getOrderedDbWriteTargets();
+      let insertedRow: any = null;
+      let insertErr: any = null;
+      for (const target of writeTargets) {
+        const { data, error } = await target.client
+          .from('trip_logs')
+          .insert([sanitize(startData)])
+          .select();
+        if (!error && data?.[0]) {
+          insertedRow = data[0];
+          break;
+        }
+        insertErr = error;
+      }
+      if (insertErr && !insertedRow) throw insertErr;
+      return NextResponse.json(insertedRow);
       
     // ----------------------------------------------------
     // 2. CHECK-OUT LOGIC (END SHIFT)
@@ -262,38 +291,51 @@ export async function POST(request: Request) {
       
       let existingTrip: any = null;
       const isUuid = tripTargetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tripTargetId);
+      const readNodes = await getAllConfiguredDbNodes();
+
       if (isUuid) {
-        const { data: found } = await supabaseAdmin
-          .from('trip_logs')
-          .select('*')
-          .eq('id', tripTargetId)
-          .single();
-        existingTrip = found;
+        for (const node of readNodes) {
+          const { data: found } = await node.client
+            .from('trip_logs')
+            .select('*')
+            .eq('id', tripTargetId)
+            .maybeSingle();
+          if (found) {
+            existingTrip = found;
+            break;
+          }
+        }
       }
-      
+
       if (!existingTrip) {
-        const { data: activeTrips } = await supabaseAdmin
-          .from('trip_logs')
-          .select('*')
-          .eq('user_id', body.user_id)
-          .eq('approval_status', 'active')
-          .order('created_at', { ascending: false })
-          .limit(1);
-        if (activeTrips && activeTrips.length > 0) {
-          existingTrip = activeTrips[0];
+        for (const node of readNodes) {
+          const { data: activeTrips } = await node.client
+            .from('trip_logs')
+            .select('*')
+            .eq('user_id', body.user_id)
+            .eq('approval_status', 'active')
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (activeTrips && activeTrips.length > 0) {
+            existingTrip = activeTrips[0];
+            break;
+          }
         }
       }
 
       // Fallback: get most recent trip for user
       if (!existingTrip) {
-        const { data: recentTrips } = await supabaseAdmin
-          .from('trip_logs')
-          .select('*')
-          .eq('user_id', body.user_id)
-          .order('created_at', { ascending: false })
-          .limit(1);
-        if (recentTrips && recentTrips.length > 0) {
-          existingTrip = recentTrips[0];
+        for (const node of readNodes) {
+          const { data: recentTrips } = await node.client
+            .from('trip_logs')
+            .select('*')
+            .eq('user_id', body.user_id)
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (recentTrips && recentTrips.length > 0) {
+            existingTrip = recentTrips[0];
+            break;
+          }
         }
       }
 
@@ -459,6 +501,18 @@ export async function POST(request: Request) {
       if (body.misc_particulars !== undefined && body.misc_particulars !== '') updateData.misc_particulars = body.misc_particulars;
 
       if (existingTrip) {
+        // Update whichever DB shard currently owns existingTrip.id
+        const allNodes = await getAllConfiguredDbNodes();
+        for (const node of allNodes) {
+          const { data, error } = await node.client
+            .from('trip_logs')
+            .update(sanitize(updateData))
+            .eq('id', existingTrip.id)
+            .select();
+          if (!error && data && data.length > 0) {
+            return NextResponse.json(data[0]);
+          }
+        }
         const { data, error } = await supabaseAdmin
           .from('trip_logs')
           .update(sanitize(updateData))
@@ -472,13 +526,23 @@ export async function POST(request: Request) {
         updateData.start_reading = body.start_reading || endReading;
         updateData.start_odometer_image_url = body.start_odometer_image_url || body.end_odometer_image_url;
         updateData.start_capture_timestamp = body.start_capture_timestamp || new Date().toISOString();
-        
-        const { data, error } = await supabaseAdmin
-          .from('trip_logs')
-          .insert([sanitize(updateData)])
-          .select();
-        if (error) throw error;
-        return NextResponse.json(data[0]);
+
+        const writeTargets = await getOrderedDbWriteTargets();
+        let inserted: any = null;
+        let lastErr: any = null;
+        for (const target of writeTargets) {
+          const { data, error } = await target.client
+            .from('trip_logs')
+            .insert([sanitize(updateData)])
+            .select();
+          if (!error && data?.[0]) {
+            inserted = data[0];
+            break;
+          }
+          lastErr = error;
+        }
+        if (!inserted && lastErr) throw lastErr;
+        return NextResponse.json(inserted);
       }
     }
     

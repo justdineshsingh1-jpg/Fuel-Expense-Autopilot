@@ -17,27 +17,11 @@ async function upload() {
     const sizeMb = (fileBuffer.length / (1024 * 1024)).toFixed(2);
     console.log(`Package size: ${sizeMb} MB (Universal ARMv7 + ARM64)`);
 
-    // 1. Upload to apks bucket (FuelExpenseAutopilot.apk & FuelApp_latest.apk)
+    // 1. Upload single canonical universal APK to apks/FuelExpenseAutopilot.apk (keeps storage compact)
     console.log('Uploading to apks/FuelExpenseAutopilot.apk ...');
     await supabase.storage
         .from('apks')
         .upload('FuelExpenseAutopilot.apk', fileBuffer, {
-            contentType: 'application/vnd.android.package-archive',
-            upsert: true
-        });
-
-    await supabase.storage
-        .from('apks')
-        .upload('FuelApp_latest.apk', fileBuffer, {
-            contentType: 'application/vnd.android.package-archive',
-            upsert: true
-        });
-
-    // 2. Upload to fuel-receipts bucket (downloads/FuelExpenseAutopilot.apk)
-    console.log('Uploading to fuel-receipts/downloads/FuelExpenseAutopilot.apk ...');
-    await supabase.storage
-        .from('fuel-receipts')
-        .upload('downloads/FuelExpenseAutopilot.apk', fileBuffer, {
             contentType: 'application/vnd.android.package-archive',
             upsert: true
         });
@@ -59,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Fixes multi-KM road tracking when phone sleeps in pocket, adds Android JobScheduler + Doze-exempt background GPS recovery, and alerts agent immediately if OS restricts tracking.',
+        releaseNotes: 'Collects 3-to-5 evenly distance-sampled route location addresses on End Shift & live tracking so Log Books show exact travel areas automatically.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

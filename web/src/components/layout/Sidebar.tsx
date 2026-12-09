@@ -16,7 +16,8 @@ import {
   Settings,
   ChevronLeft,
   History,
-  Fuel
+  Fuel,
+  Database
 } from 'lucide-react';
 
 export function Sidebar() {
@@ -67,6 +68,10 @@ export function Sidebar() {
 
   if (user.role === 'managing_director') {
     menuItems.push({ name: 'User Management', href: '/admin/users', icon: Users });
+  }
+
+  if (user.role === 'managing_director' || user.role === 'accounts') {
+    menuItems.push({ name: 'Storage & DB Failover', href: '/admin/storage-failover', icon: Database });
   }
 
   menuItems.push({ name: 'Settings', href: '/profile', icon: Settings });
