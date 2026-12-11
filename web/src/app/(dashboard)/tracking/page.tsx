@@ -1,114 +1,478 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
-import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
-import { Search, Map as MapIcon, Loader2 } from 'lucide-react';
+import Link from 'next/link';
+import { Card } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import {
+  MapPin,
+  RefreshCw,
+  Navigation,
+  ExternalLink,
+  Clock,
+  WifiOff,
+  PowerOff,
+  CheckCircle2,
+  Loader2,
+  Gauge,
+  Calendar,
+  UserCheck,
+  Route as RouteIcon,
+  IndianRupee,
+  Bike,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
+import { cn, formatCurrency } from '@/lib/utils';
+import type { LiveMapAgent } from '@/components/ui/LiveTrackingMap';
 
-const RouteMap = dynamic(() => import('@/components/ui/RouteMap'), { ssr: false });
+const LiveTrackingMap = dynamic(() => import('@/components/ui/LiveTrackingMap'), {
+  ssr: false,
+  loading: () => (
+    <div className="h-full w-full flex items-center justify-center bg-slate-50 text-slate-500 text-sm">
+      <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading live GPS map...
+    </div>
+  ),
+});
 
-export default function TrackingHistoryPage() {
-  const [agentId, setAgentId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [loading, setLoading] = useState(false);
-  const [mapData, setMapData] = useState<any>(null);
+interface AgentDropdownOption {
+  id: string;
+  full_name: string;
+  employee_code: string;
+  role: string;
+}
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!agentId || !date) return;
-    
-    setLoading(true);
-    setMapData(null);
-    try {
-      const filename = `map_history/${agentId}_${date}.json`;
-      const url = `https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/fuel-receipts/${filename}`;
-      
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new Error('No GPS history found for this agent on this date.');
+function getTodayIstIso(): string {
+  return new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
+}
+
+export default function AgentLocationDashboardPage() {
+  const todayIso = getTodayIstIso();
+
+  const [agentOptions, setAgentOptions] = useState<AgentDropdownOption[]>([]);
+  const [selectedUserFilter, setSelectedUserFilter] = useState<string>('ALL');
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+
+  const [agents, setAgents] = useState<LiveMapAgent[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [focusedUserId, setFocusedUserId] = useState<string | null>(null);
+  const [focusTrigger, setFocusTrigger] = useState<number>(0);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
+
+  const isTodaySelected = selectedDate === todayIso;
+
+  useEffect(() => {
+    fetch('/api/users')
+      .then((r) => r.json())
+      .then((list) => {
+        if (Array.isArray(list)) {
+          const field = list
+            .filter((u) => u.role === 'field_agent')
+            .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''));
+          setAgentOptions(field);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const fetchTrackingData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          date: selectedDate,
+          userId: selectedUserFilter,
+        });
+        const res = await fetch(`/api/live-tracking?${qs.toString()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('Failed to load agent location data');
+        const data = await res.json();
+        const list: LiveMapAgent[] = Array.isArray(data.agents) ? data.agents : [];
+        setAgents(list);
+        setLastRefreshedAt(
+          new Date().toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        );
+
+        if (selectedUserFilter !== 'ALL') {
+          setFocusedUserId(list[0]?.userId || selectedUserFilter);
+          setFocusTrigger((v) => v + 1);
+        } else {
+          setFocusedUserId((prev) => {
+            if (prev && list.some((a) => a.userId === prev)) return prev;
+            const firstLive = list.find((a) => a.isShiftActive && a.lat && a.lng);
+            const firstCoord = list.find((a) => a.lat && a.lng);
+            return firstLive?.userId || firstCoord?.userId || null;
+          });
+        }
+      } catch (e: any) {
+        if (!silent) toast.error(e.message || 'Location fetch failed');
+      } finally {
+        if (!silent) setLoading(false);
       }
-      
-      const data = await res.json();
-      setMapData(data);
-      toast.success('Map history loaded!');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to load history.');
-    } finally {
-      setLoading(false);
+    },
+    [selectedDate, selectedUserFilter]
+  );
+
+  useEffect(() => {
+    fetchTrackingData(false);
+  }, [fetchTrackingData]);
+
+  useEffect(() => {
+    if (!autoRefresh || !isTodaySelected) return;
+    const timer = setInterval(() => {
+      fetchTrackingData(true);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, isTodaySelected, fetchTrackingData]);
+
+  const focusedAgent = useMemo(
+    () => agents.find((a) => a.userId === focusedUserId) || agents[0] || null,
+    [agents, focusedUserId]
+  );
+
+  const handleSelectAgent = (userId: string) => {
+    setFocusedUserId(userId);
+    setFocusTrigger((v) => v + 1);
+  };
+
+  const formatClock = (iso: string | null) => {
+    if (!iso) return '—';
+    try {
+      return new Date(iso).toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '—';
     }
   };
 
+  const formatAgo = (mins: number | null) => {
+    if (mins === null) return 'No signal';
+    if (mins < 1) return 'Just now';
+    if (mins < 60) return `${mins}m ago`;
+    const h = Math.floor(mins / 60);
+    return `${h}h ${mins % 60}m ago`;
+  };
+
+  const liveCount = agents.filter((a) => a.status === 'live').length;
+  const closedCount = agents.filter((a) => a.status === 'app_closed').length;
+  const offlineCount = agents.filter((a) => a.status === 'offline').length;
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-          <MapIcon className="h-6 w-6 text-primary" /> GPS Tracking History
-        </h1>
+    <div className="space-y-4 pb-10">
+      {/* Top Filter Dashboard Bar */}
+      <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <MapPin className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-gray-900 leading-tight">
+              Agent Live Location &amp; Route Map
+            </h1>
+            <p className="text-xs text-gray-500">
+              Select an Agent Name &amp; Date to inspect live GPS movement or existing trip map.
+            </p>
+          </div>
+        </div>
+
+        {/* User Name + Date + Live Controls */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2.5 h-10">
+            <UserCheck className="h-4 w-4 text-blue-600 shrink-0" />
+            <select
+              value={selectedUserFilter}
+              onChange={(e) => setSelectedUserFilter(e.target.value)}
+              className="bg-transparent text-sm font-semibold text-gray-800 focus:outline-none pr-2 max-w-[230px]"
+            >
+              <option value="ALL">All Field Agents (Live Overview)</option>
+              {agentOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name} {u.employee_code ? `(${u.employee_code})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2.5 h-10">
+            <Calendar className="h-4 w-4 text-blue-600 shrink-0" />
+            <input
+              type="date"
+              value={selectedDate}
+              max={todayIso}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="bg-transparent text-sm font-semibold text-gray-800 focus:outline-none"
+            />
+          </div>
+
+          {!isTodaySelected && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedDate(todayIso)}
+              className="h-10 text-xs font-semibold text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-emerald-100"
+            >
+              Jump to Live Today
+            </Button>
+          )}
+
+          {isTodaySelected && (
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              className={cn(
+                'h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors',
+                autoRefresh
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-gray-50 border-gray-200 text-gray-600'
+              )}
+            >
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full',
+                  autoRefresh ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'
+                )}
+              />
+              {autoRefresh ? 'LIVE 15s' : 'Paused'}
+            </button>
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => fetchTrackingData(false)}
+            disabled={loading}
+            className="h-10 text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', loading && 'animate-spin')} />
+            Refresh
+          </Button>
+        </div>
       </div>
 
-      <Card>
-        <CardBody>
-          <form onSubmit={handleSearch} className="flex flex-col md:flex-row gap-4 items-end">
-            <div className="w-full md:w-1/3">
-              <label className="block text-sm font-semibold text-gray-700 mb-2">Agent ID</label>
-              <input 
-                type="text" 
-                placeholder="e.g. AG1001 or UUID"
-                value={agentId}
-                onChange={(e) => setAgentId(e.target.value)}
-                required
-                className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-primary focus:border-primary"
-              />
-            </div>
-            <div className="w-full md:w-1/3">
-              <label className="block text-sm font-semibold text-gray-700 mb-2">Date</label>
-              <input 
-                type="date" 
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-primary focus:border-primary"
-              />
-            </div>
-            <div className="w-full md:w-auto">
-              <button 
-                type="submit" 
-                disabled={loading}
-                className="w-full bg-primary text-white font-bold py-2 px-6 rounded-lg hover:bg-primary/90 flex items-center justify-center gap-2 disabled:opacity-70"
-              >
-                {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5" />}
-                Search Route
-              </button>
-            </div>
-          </form>
-        </CardBody>
-      </Card>
+      {/* Main Hero Grid: Center-Stage Map (8/12) + Focused Agent Dashboard (4/12) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* HERO MAP CARD */}
+        <Card className="xl:col-span-8 relative overflow-hidden border border-gray-200 shadow-sm min-h-[560px] h-[68vh]">
+          <LiveTrackingMap
+            agents={agents}
+            selectedUserId={focusedAgent?.userId || null}
+            onSelectAgent={handleSelectAgent}
+            focusTrigger={focusTrigger}
+          />
 
-      {mapData && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Route Map: {mapData.agent_name || 'Agent'} ({mapData.date})</CardTitle>
-          </CardHeader>
-          <CardBody>
-            <div className="mb-4">
-              <h4 className="text-sm font-semibold text-gray-700">Locations Visited</h4>
-              <p className="text-sm text-gray-600 bg-gray-50 p-3 rounded-lg border border-gray-200 mt-1">
-                {mapData.locations || 'No locations recorded.'}
-              </p>
+          {/* Floating Location Hero Pill over Top-Right of Map */}
+          {focusedAgent && (
+            <div className="absolute top-3 right-3 z-[400] max-w-sm bg-white/95 backdrop-blur-md rounded-xl border border-slate-200 shadow-lg p-3.5 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sm text-slate-900 truncate">
+                      {focusedAgent.employeeName}
+                    </span>
+                    {focusedAgent.status === 'live' ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                        LIVE GPS
+                      </span>
+                    ) : focusedAgent.status === 'app_closed' ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">
+                        <PowerOff className="h-2.5 w-2.5" />
+                        BG
+                      </span>
+                    ) : focusedAgent.status === 'offline' ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 shrink-0">
+                        <WifiOff className="h-2.5 w-2.5" />
+                        OFFLINE
+                      </span>
+                    ) : (
+                      <Badge variant="default">{focusedAgent.status.toUpperCase()}</Badge>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    ID: {focusedAgent.employeeCode} • Updated {lastRefreshedAt || '—'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-blue-50/80 border border-blue-100 rounded-lg p-2 flex items-start gap-2">
+                <Navigation className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase text-blue-700">
+                    {isTodaySelected && focusedAgent.isShiftActive
+                      ? 'Current Location'
+                      : 'Latest Location'}
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 leading-snug">
+                    {focusedAgent.address}
+                  </div>
+                  {focusedAgent.lat && focusedAgent.lng && (
+                    <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                      {focusedAgent.lat.toFixed(5)}, {focusedAgent.lng.toFixed(5)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                {focusedAgent.lat && focusedAgent.lng && (
+                  <a
+                    href={`https://www.google.com/maps?q=${focusedAgent.lat},${focusedAgent.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Open in Google Maps
+                  </a>
+                )}
+                {focusedAgent.tripId && (
+                  <Link
+                    href={`/approvals/${focusedAgent.tripId}`}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline ml-auto"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Shift Claim
+                  </Link>
+                )}
+              </div>
             </div>
-            <div className="rounded-xl overflow-hidden border border-gray-200" style={{ height: '500px' }}>
-              {mapData.waypoints && mapData.waypoints.length > 0 ? (
-                <RouteMap waypoints={mapData.waypoints} />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center bg-gray-50 text-gray-400">
-                  No GPS coordinates were captured for this trip.
+          )}
+        </Card>
+
+        {/* RIGHT DETAILS DASHBOARD PANEL */}
+        <div className="xl:col-span-4 flex flex-col gap-3 h-[68vh]">
+          {/* Selected Agent Live Telemetry Dashboard */}
+          {focusedAgent ? (
+            <Card className="p-4 space-y-3 border-t-4 border-t-blue-600 shrink-0">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="font-bold text-gray-900 text-base">{focusedAgent.employeeName}</h2>
+                  <p className="text-xs text-gray-500 flex items-center gap-1.5">
+                    <Bike className="h-3.5 w-3.5" />
+                    {focusedAgent.vehicleDetails} • {focusedAgent.department}
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-gray-500 bg-gray-100 px-2 py-1 rounded">
+                  {selectedDate.split('-').reverse().join('-')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                  <span className="text-gray-500 block">Distance Covered</span>
+                  <span className="text-lg font-extrabold text-gray-900">
+                    {focusedAgent.distanceKm.toFixed(1)} KM
+                  </span>
+                  <span className="text-[11px] text-blue-600 block">
+                    GPS Track: {focusedAgent.gpsDistanceKm.toFixed(1)} KM
+                  </span>
+                </div>
+
+                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                  <span className="text-gray-500 block flex items-center gap-1">
+                    <Gauge className="h-3 w-3" /> Speed &amp; Signal
+                  </span>
+                  <span className="text-lg font-extrabold text-gray-900">
+                    {Math.round(focusedAgent.speedMps * 3.6)} km/h
+                  </span>
+                  <span className="text-[11px] text-gray-500 block">
+                    Ping: {formatAgo(focusedAgent.minutesSinceSignal)}
+                  </span>
+                </div>
+
+                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                  <span className="text-gray-500 block">Odometer Reading</span>
+                  <span className="font-bold text-gray-900">
+                    {focusedAgent.startReading !== null ? focusedAgent.startReading : '—'} →{' '}
+                    {focusedAgent.endReading !== null ? focusedAgent.endReading : 'Active'}
+                  </span>
+                  <span className="text-[11px] text-gray-500 block">
+                    Start: {formatClock(focusedAgent.startTime)}
+                  </span>
+                </div>
+
+                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                  <span className="text-gray-500 block flex items-center gap-1">
+                    <IndianRupee className="h-3 w-3" /> Expenses
+                  </span>
+                  <span className="font-bold text-emerald-700 text-sm">
+                    {formatCurrency(focusedAgent.fuelAmount + focusedAgent.miscAmount)}
+                  </span>
+                  <span className="text-[11px] text-gray-500 block">
+                    Fuel: ₹{focusedAgent.fuelAmount} • Misc: ₹{focusedAgent.miscAmount}
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-xs">
+                <div className="text-[11px] font-semibold uppercase text-gray-500 flex items-center gap-1 mb-1">
+                  <RouteIcon className="h-3 w-3 text-blue-600" />
+                  Route Locations ({focusedAgent.waypoints.length} GPS pts)
+                </div>
+                <p className="text-gray-800 font-medium leading-snug">
+                  {focusedAgent.visitedLocations || focusedAgent.address}
+                </p>
+              </div>
+            </Card>
+          ) : (
+            <Card className="p-6 text-center text-sm text-gray-500">
+              {loading ? 'Loading agent details...' : 'No location record for selected date.'}
+            </Card>
+          )}
+
+          {/* Quick Agent Switcher (always useful when viewing ALL or monitoring fleet) */}
+          <Card className="flex-1 flex flex-col overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-gray-100 flex items-center justify-between bg-slate-50">
+              <span className="text-xs font-bold uppercase text-gray-600">
+                Fleet Status ({agents.length})
+              </span>
+              {isTodaySelected && (
+                <div className="flex items-center gap-2 text-[11px] font-semibold">
+                  <span className="text-emerald-700">{liveCount} Live</span>
+                  <span className="text-amber-700">{closedCount} BG</span>
+                  <span className="text-rose-700">{offlineCount} Off</span>
                 </div>
               )}
             </div>
-          </CardBody>
-        </Card>
-      )}
+
+            <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
+              {agents.map((a) => {
+                const selected = focusedAgent?.userId === a.userId;
+                return (
+                  <button
+                    key={a.userId}
+                    type="button"
+                    onClick={() => handleSelectAgent(a.userId)}
+                    className={cn(
+                      'w-full text-left px-3.5 py-2.5 transition-colors hover:bg-slate-50 flex items-center justify-between gap-2',
+                      selected && 'bg-blue-50/70 border-l-4 border-l-blue-600'
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs text-gray-900 truncate">
+                        {a.employeeName}
+                      </div>
+                      <div className="text-[11px] text-gray-500 truncate">{a.address}</div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-bold text-gray-800">{a.distanceKm.toFixed(1)} KM</div>
+                      <div className="text-[10px] text-gray-400 flex items-center justify-end gap-1">
+                        <Clock className="h-2.5 w-2.5" />
+                        {formatAgo(a.minutesSinceSignal)}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 }

@@ -122,7 +122,7 @@ export function extractDistinctAddresses(addrs: Array<string | null | undefined>
   return result.join(', ');
 }
 
-async function reverseGeocodeArea(
+export async function reverseGeocodeArea(
   lat: number,
   lng: number,
   coordCache: Record<string, string>

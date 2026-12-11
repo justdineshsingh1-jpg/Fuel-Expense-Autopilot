@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { upsertLivePosition } from '@/lib/livePositionStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,6 +113,22 @@ export async function POST(request: Request) {
 
     if (!userId) {
       return NextResponse.json({ error: 'user_id is required' }, { status: 400 });
+    }
+
+    // Store real-time coordinates snapshot when present (heartbeat / app_closed / online)
+    if (lat !== null && lng !== null && lat !== 0 && lng !== 0) {
+      await upsertLivePosition({
+        user_id: userId,
+        trip_id: tripId,
+        lat,
+        lng,
+        accuracy: body.accuracy !== undefined ? Number(body.accuracy) : null,
+        speed: body.speed !== undefined ? Number(body.speed) : null,
+        distance_km: body.distance_km !== undefined ? Number(body.distance_km) : null,
+        event_type: eventType,
+        timestamp,
+        address: body.address?.toString() || null,
+      });
     }
 
     // Update heartbeat timestamp on active trip_logs row so live offline monitor stays accurate

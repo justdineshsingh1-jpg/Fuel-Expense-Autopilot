@@ -17,7 +17,8 @@ import {
   ChevronLeft,
   History,
   Fuel,
-  Database
+  Database,
+  MapPin
 } from 'lucide-react';
 
 export function Sidebar() {
@@ -35,18 +36,21 @@ export function Sidebar() {
     ],
     team_leader: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Flag Review', href: '/flags', icon: Flag },
       { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     manager: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Flag Review', href: '/flags', icon: Flag },
       { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     managing_director: [
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Executive Summary', href: '/executive-summary', icon: PieChart },
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'Flag Review', href: '/flags', icon: Flag },
@@ -54,6 +58,7 @@ export function Sidebar() {
     ],
     accounts: [
       { name: 'Reconciliation Queue', href: '/accounts', icon: Briefcase },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
     ]

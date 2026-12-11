@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
 import { getAllConfiguredDbNodes, getOrderedDbWriteTargets } from '@/lib/failoverManager';
+import { upsertLivePosition } from '@/lib/livePositionStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -244,6 +245,67 @@ export async function POST(request: Request) {
         return NextResponse.json({ message: "Expense noted", ...body });
       }
 
+      // A2. LIVE ACTIVE WAYPOINT SYNC (uploads intermediate polyline & live GPS without closing shift)
+      if (!body.start_reading && Array.isArray(body.waypoints)) {
+        let targetId = tripTargetId;
+        const isUuid = targetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId);
+        if (!isUuid) targetId = null;
+
+        if (!targetId && body.user_id) {
+          const { data: activeTrips } = await supabaseAdmin
+            .from('trip_logs')
+            .select('id')
+            .eq('user_id', body.user_id)
+            .eq('approval_status', 'active')
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (activeTrips && activeTrips.length > 0) {
+            targetId = activeTrips[0].id;
+          }
+        }
+
+        const wps = body.waypoints;
+        const lastWp = wps.length > 0 ? wps[wps.length - 1] : null;
+        if (targetId && wps.length > 0) {
+          try {
+            const mapBuffer = Buffer.from(JSON.stringify({ waypoints: wps }));
+            await supabaseAdmin.storage
+              .from('fuel-receipts')
+              .upload(`map_history/${targetId}.json`, mapBuffer, { contentType: 'application/json', upsert: true });
+          } catch (_) {}
+
+          const livePatch: Record<string, any> = {
+            updated_at: new Date().toISOString(),
+          };
+          if (body.distance_km !== undefined) livePatch.osrm_distance_km = Number(body.distance_km);
+          if (lastWp?.lat && lastWp?.lng) {
+            livePatch.end_lat = Number(lastWp.lat);
+            livePatch.end_lng = Number(lastWp.lng);
+          }
+          await supabaseAdmin
+            .from('trip_logs')
+            .update(sanitize(livePatch))
+            .eq('id', targetId);
+        }
+
+        if (body.user_id && lastWp?.lat && lastWp?.lng) {
+          await upsertLivePosition({
+            user_id: body.user_id,
+            trip_id: targetId,
+            lat: Number(lastWp.lat),
+            lng: Number(lastWp.lng),
+            accuracy: lastWp.accuracy !== undefined ? Number(lastWp.accuracy) : null,
+            speed: lastWp.speed !== undefined ? Number(lastWp.speed) : null,
+            distance_km: body.distance_km !== undefined ? Number(body.distance_km) : null,
+            event_type: 'live_sync',
+            timestamp: lastWp.timestamp?.toString() || new Date().toISOString(),
+            address: lastWp.address?.toString() || null,
+          });
+        }
+
+        return NextResponse.json({ id: targetId, synced: wps.length, approval_status: 'active' });
+      }
+
       // B. START SHIFT: Close previous orphaned active trips to prevent clutter
       try {
         await supabaseAdmin
@@ -282,6 +344,17 @@ export async function POST(request: Request) {
         insertErr = error;
       }
       if (insertErr && !insertedRow) throw insertErr;
+      if (insertedRow && body.user_id && body.start_lat && body.start_lng) {
+        await upsertLivePosition({
+          user_id: body.user_id,
+          trip_id: insertedRow.id,
+          lat: Number(body.start_lat),
+          lng: Number(body.start_lng),
+          distance_km: 0,
+          event_type: 'shift_start',
+          timestamp: body.start_capture_timestamp || new Date().toISOString(),
+        });
+      }
       return NextResponse.json(insertedRow);
       
     // ----------------------------------------------------
