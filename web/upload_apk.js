@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Collects 3-to-5 evenly distance-sampled route location addresses on End Shift & live tracking so Log Books show exact travel areas automatically.',
+        releaseNotes: 'Streams live background GPS coordinates, speed, and distance every 30s while moving to the new Admin Live Location Map tab.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

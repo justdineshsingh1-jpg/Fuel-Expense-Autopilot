@@ -37,6 +37,8 @@ object TrackerEngine {
     private const val KEY_LAST_LAT = "last_lat"
     private const val KEY_LAST_LNG = "last_lng"
     private const val KEY_LAST_ACC = "last_acc"
+    private const val KEY_LAST_SPEED = "last_speed"
+    private const val KEY_TOTAL_KM = "total_km"
     private const val KEY_LAST_TIME_MS = "last_time_ms"
     private const val KEY_HAS_LAST = "has_last"
     private const val KEY_COUNT = "waypoint_count"
@@ -330,11 +332,21 @@ object TrackerEngine {
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val count = prefs.getInt(KEY_COUNT, 0) + 1
+            var totalKm = Double.fromBits(prefs.getLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(0.0)))
+            if (prefs.getBoolean(KEY_HAS_LAST, false)) {
+                val prevLat = Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L))
+                val prevLng = Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L))
+                if (prevLat != 0.0 && prevLng != 0.0) {
+                    totalKm += distanceMeters(prevLat, prevLng, lat, lng) / 1000.0
+                }
+            }
             prefs.edit()
                 .putBoolean(KEY_HAS_LAST, true)
                 .putLong(KEY_LAST_LAT, java.lang.Double.doubleToRawLongBits(lat))
                 .putLong(KEY_LAST_LNG, java.lang.Double.doubleToRawLongBits(lng))
                 .putFloat(KEY_LAST_ACC, accuracy)
+                .putFloat(KEY_LAST_SPEED, speed)
+                .putLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(totalKm))
                 .putLong(KEY_LAST_TIME_MS, timeMs)
                 .putInt(KEY_COUNT, count)
                 .apply()
@@ -480,10 +492,24 @@ object TrackerEngine {
             if (userId.isEmpty() || !prefs.getBoolean(KEY_IS_ACTIVE, false)) return@execute
             val tripId = prefs.getString(KEY_TRIP_ID, "")
 
+            val hasLast = prefs.getBoolean(KEY_HAS_LAST, false)
+            val lat = if (hasLast) Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L)) else 0.0
+            val lng = if (hasLast) Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L)) else 0.0
+            val acc = if (hasLast) prefs.getFloat(KEY_LAST_ACC, 0f) else 0f
+            val spd = if (hasLast) prefs.getFloat(KEY_LAST_SPEED, 0f) else 0f
+            val totalKm = Double.fromBits(prefs.getLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(0.0)))
+
             val obj = JSONObject().apply {
                 put("user_id", userId)
                 if (!tripId.isNullOrEmpty()) put("trip_id", tripId)
                 put("event_type", "heartbeat")
+                if (lat != 0.0 && lng != 0.0) {
+                    put("lat", lat)
+                    put("lng", lng)
+                    put("accuracy", acc.toDouble())
+                    put("speed", spd.toDouble())
+                }
+                put("distance_km", totalKm)
                 put("timestamp", isoNow(System.currentTimeMillis()))
             }
             postJson(obj.toString())

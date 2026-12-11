@@ -113,6 +113,7 @@ class PersistentLocationService : Service(), SensorEventListener {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var isCurrentlyOffline = false
     private var lastHeartbeatMs: Long = 0L
+    private var lastLivePingMs: Long = 0L
 
     private val gravity = FloatArray(3)
     private var warmupSamples = 0
@@ -143,9 +144,10 @@ class PersistentLocationService : Service(), SensorEventListener {
             if (elapsedLoc >= 15_000L) {
                 requestSingleFreshFix()
             }
-            // Send lightweight Admin Panel heartbeat every 4 minutes while online
-            if (now - lastHeartbeatMs >= 240_000L && isNetworkAvailable(applicationContext)) {
+            // Send lightweight Admin Panel heartbeat every 2 minutes while online
+            if (now - lastHeartbeatMs >= 120_000L && isNetworkAvailable(applicationContext)) {
                 lastHeartbeatMs = now
+                lastLivePingMs = now
                 TrackerEngine.sendHeartbeatAsync(applicationContext)
             }
             watchdogHandler.postDelayed(this, 15_000L)
@@ -414,6 +416,12 @@ class PersistentLocationService : Service(), SensorEventListener {
                     if (added) {
                         val b = Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName)
                         sendBroadcast(b)
+                        val now = System.currentTimeMillis()
+                        if (now - lastLivePingMs >= 30_000L && isNetworkAvailable(applicationContext)) {
+                            lastLivePingMs = now
+                            lastHeartbeatMs = now
+                            TrackerEngine.sendHeartbeatAsync(applicationContext)
+                        }
                     }
                 }
             }
@@ -440,6 +448,12 @@ class PersistentLocationService : Service(), SensorEventListener {
                         lastLocationReceivedMs = System.currentTimeMillis()
                         if (TrackerEngine.onNewLocation(applicationContext, loc, confirmSingleMacroFix = confirmSingleMacro)) {
                             sendBroadcast(Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName))
+                            val now = System.currentTimeMillis()
+                            if (now - lastLivePingMs >= 30_000L && isNetworkAvailable(applicationContext)) {
+                                lastLivePingMs = now
+                                lastHeartbeatMs = now
+                                TrackerEngine.sendHeartbeatAsync(applicationContext)
+                            }
                         }
                     }
                 }
