@@ -12,8 +12,10 @@ export default function Home() {
     if (!isAuthenticated) {
       router.replace('/login');
     } else {
-      if (user?.role === 'managing_director') {
+      if (user?.role === 'managing_director' || user?.role === 'developer') {
         router.replace('/executive-summary');
+      } else if (user?.role === 'team_leader' || user?.role === 'manager') {
+        router.replace('/approvals');
       } else if (user?.role === 'accounts') {
         router.replace('/accounts');
       } else {

@@ -42,6 +42,7 @@ export const mockLogin = async (email: string): Promise<User> => {
       let role: Role = 'field_agent';
       if (email.includes('manager')) role = 'manager';
       if (email.includes('md') || email.includes('director') || email.includes('admin')) role = 'managing_director';
+      if (email.includes('developer') || email.includes('dev')) role = 'developer';
       if (email.includes('account')) role = 'accounts';
       if (email.includes('team') || email.includes('tl')) role = 'team_leader';
 

@@ -45,7 +45,7 @@ export default function LoginPage() {
       
       if (user.role === 'team_leader' || user.role === 'manager') {
         router.push('/approvals');
-      } else if (user.role === 'managing_director') {
+      } else if (user.role === 'managing_director' || user.role === 'developer') {
         router.push('/executive-summary');
       } else if (user.role === 'accounts') {
         router.push('/accounts');

@@ -32,7 +32,7 @@ export async function POST(request: Request) {
         query = query.in('approval_status', ['pending', 'submitted', 'auto_validated']);
       } else if (actor_role === 'manager') {
         query = query.in('approval_status', ['supervisor_approved', 'pending', 'auto_validated']);
-      } else if (actor_role === 'managing_director') {
+      } else if (actor_role === 'managing_director' || actor_role === 'developer') {
         query = query.in('approval_status', ['manager_approved', 'supervisor_approved', 'pending']);
       } else if (actor_role === 'accounts') {
         query = query.in('approval_status', ['approved', 'md_approved', 'manager_approved']);
@@ -132,7 +132,7 @@ export async function POST(request: Request) {
         targetStatus = 'supervisor_approved';
       } else if (actor_role === 'manager') {
         targetStatus = 'manager_approved';
-      } else if (actor_role === 'managing_director') {
+      } else if (actor_role === 'managing_director' || actor_role === 'developer') {
         targetStatus = 'md_approved';
       } else if (actor_role === 'accounts') {
         targetStatus = 'finance_settled';

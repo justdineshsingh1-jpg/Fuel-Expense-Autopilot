@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuthStore, useUIStore } from '@/lib/store';
+import { isFullAdminRole } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import { 
   LayoutDashboard, 
@@ -29,17 +30,17 @@ export function Sidebar() {
 
   if (!user) return null;
 
-  const roleMenus = {
+  const roleMenus: Record<string, Array<{ name: string; href: string; icon: any }>> = {
     field_agent: [
       { name: 'My Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'My History', href: '/history', icon: History },
     ],
     team_leader: [
-      { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-      { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
+      { name: 'Executive Summary', href: '/executive-summary', icon: PieChart },
+      { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
       { name: 'Flag Review', href: '/flags', icon: Flag },
-      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     manager: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
@@ -49,6 +50,14 @@ export function Sidebar() {
       { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
     ],
     managing_director: [
+      { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
+      { name: 'Live Location', href: '/tracking', icon: MapPin },
+      { name: 'Executive Summary', href: '/executive-summary', icon: PieChart },
+      { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { name: 'Flag Review', href: '/flags', icon: Flag },
+      { name: 'Billing Data Export', href: '/accounts/export', icon: DownloadCloud },
+    ],
+    developer: [
       { name: 'Pending Approvals', href: '/approvals', icon: CheckSquare },
       { name: 'Live Location', href: '/tracking', icon: MapPin },
       { name: 'Executive Summary', href: '/executive-summary', icon: PieChart },
@@ -66,20 +75,22 @@ export function Sidebar() {
 
   const baseItems = roleMenus[user.role] || [];
   const menuItems = [...baseItems];
-  
-  if (user.role === 'managing_director' || user.role === 'accounts' || user.role === 'manager') {
-    menuItems.push({ name: 'Fuel & Rate Settings', href: '/admin/fuel-settings', icon: Fuel });
-  }
 
-  if (user.role === 'managing_director') {
-    menuItems.push({ name: 'User Management', href: '/admin/users', icon: Users });
-  }
+  if (user.role !== 'team_leader') {
+    if (isFullAdminRole(user.role) || user.role === 'accounts' || user.role === 'manager') {
+      menuItems.push({ name: 'Fuel & Rate Settings', href: '/admin/fuel-settings', icon: Fuel });
+    }
 
-  if (user.role === 'managing_director' || user.role === 'accounts') {
-    menuItems.push({ name: 'Storage & DB Failover', href: '/admin/storage-failover', icon: Database });
-  }
+    if (isFullAdminRole(user.role)) {
+      menuItems.push({ name: 'User Management', href: '/admin/users', icon: Users });
+    }
 
-  menuItems.push({ name: 'Settings', href: '/profile', icon: Settings });
+    if (isFullAdminRole(user.role) || user.role === 'accounts') {
+      menuItems.push({ name: 'Storage & DB Failover', href: '/admin/storage-failover', icon: Database });
+    }
+
+    menuItems.push({ name: 'Settings', href: '/profile', icon: Settings });
+  }
 
   return (
     <div className={cn(
@@ -121,15 +132,27 @@ export function Sidebar() {
       </nav>
 
       <div className="p-4 bg-slate-950/50 mt-auto">
-        <Link href="/profile" onClick={closeSidebar} className="flex items-center gap-3 hover:bg-slate-800 p-2 rounded-md transition-colors cursor-pointer">
-          <div className="h-10 w-10 rounded-full bg-slate-700 flex items-center justify-center font-bold text-white uppercase shrink-0">
-            {user.name.charAt(0)}
+        {user.role === 'team_leader' ? (
+          <div className="flex items-center gap-3 p-2 rounded-md">
+            <div className="h-10 w-10 rounded-full bg-slate-700 flex items-center justify-center font-bold text-white uppercase shrink-0">
+              {user.name.charAt(0)}
+            </div>
+            <div className="flex flex-col min-w-0">
+              <span className="text-sm font-medium text-white truncate">{user.name}</span>
+              <span className="text-xs text-slate-400 truncate">Team Leader</span>
+            </div>
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-sm font-medium text-white truncate">{user.name}</span>
-            <span className="text-xs text-slate-400 truncate hover:text-white transition-colors">View Profile & Settings</span>
-          </div>
-        </Link>
+        ) : (
+          <Link href="/profile" onClick={closeSidebar} className="flex items-center gap-3 hover:bg-slate-800 p-2 rounded-md transition-colors cursor-pointer">
+            <div className="h-10 w-10 rounded-full bg-slate-700 flex items-center justify-center font-bold text-white uppercase shrink-0">
+              {user.name.charAt(0)}
+            </div>
+            <div className="flex flex-col min-w-0">
+              <span className="text-sm font-medium text-white truncate">{user.name}</span>
+              <span className="text-xs text-slate-400 truncate hover:text-white transition-colors">View Profile & Settings</span>
+            </div>
+          </Link>
+        )}
       </div>
     </div>
   );

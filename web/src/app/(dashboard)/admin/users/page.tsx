@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { ROLE_LABELS } from '@/lib/constants';
+import { ROLE_LABELS, isFullAdminRole } from '@/lib/constants';
 import { Plus, UserCog, Edit, Trash, X, AlertTriangle, Key } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/lib/store';
@@ -136,12 +136,12 @@ export default function UsersPage() {
   };
 
   // Early return AFTER all hooks and functions
-  if (user?.role !== 'managing_director') {
+  if (!isFullAdminRole(user?.role)) {
     return (
       <div className="flex flex-col items-center justify-center h-[60vh] text-center space-y-4">
         <AlertTriangle className="h-16 w-16 text-yellow-500" />
         <h1 className="text-2xl font-bold text-gray-900">Access Denied</h1>
-        <p className="text-gray-500">Only the Managing Director can access the Master Control Panel.</p>
+        <p className="text-gray-500">Only the Managing Director or Developer Admin can access User Management.</p>
         <Button onClick={() => router.push('/dashboard')}>Return to Dashboard</Button>
       </div>
     );
@@ -185,7 +185,7 @@ export default function UsersPage() {
                   <td className="px-6 py-4 text-gray-600">{u.email}</td>
                   <td className="px-6 py-4">
                     <Badge variant={
-                      u.role === 'managing_director' ? 'rejected' :
+                      isFullAdminRole(u.role) ? 'rejected' :
                       u.role === 'team_leader' ? 'pending' :
                       u.role === 'accounts' ? 'approved' : 'default'
                     }>
@@ -263,6 +263,8 @@ export default function UsersPage() {
                     <option value="team_leader">Team Leader</option>
                     <option value="accounts">Accounts</option>
                     <option value="manager">Manager</option>
+                    <option value="managing_director">Managing Director</option>
+                    <option value="developer">Developer (Full Admin)</option>
                   </select>
                 </div>
                 <div>
@@ -312,8 +314,10 @@ export default function UsersPage() {
                   <select value={editingUser.role || ''} onChange={e => setEditingUser({ ...editingUser, role: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
                     <option value="field_agent">Field Agent</option>
                     <option value="team_leader">Team Leader</option>
+                    <option value="accounts">Accounts</option>
                     <option value="manager">Manager</option>
                     <option value="managing_director">Managing Director</option>
+                    <option value="developer">Developer (Full Admin)</option>
                   </select>
                 </div>
                 <div>

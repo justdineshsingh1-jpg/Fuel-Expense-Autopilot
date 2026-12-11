@@ -391,11 +391,13 @@ export default function ApprovalsPage() {
             </div>
           )}
 
-          <Link href="/accounts/export">
-            <Button variant="outline" size="sm" className="whitespace-nowrap bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-semibold">
-              <FileSpreadsheet className="h-4 w-4 mr-1.5 text-emerald-600" /> Billing Excel (.xlsx)
-            </Button>
-          </Link>
+          {currentRole !== 'team_leader' && (
+            <Link href="/accounts/export">
+              <Button variant="outline" size="sm" className="whitespace-nowrap bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-semibold">
+                <FileSpreadsheet className="h-4 w-4 mr-1.5 text-emerald-600" /> Billing Excel (.xlsx)
+              </Button>
+            </Link>
+          )}
 
           <Button variant="outline" size="sm" onClick={downloadMonthlyReport} className="whitespace-nowrap">
             <Download className="h-4 w-4 mr-1.5" /> Export Conveyance

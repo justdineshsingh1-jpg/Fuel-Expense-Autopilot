@@ -1,4 +1,4 @@
-export type Role = 'field_agent' | 'team_leader' | 'manager' | 'managing_director' | 'accounts';
+export type Role = 'field_agent' | 'team_leader' | 'manager' | 'managing_director' | 'developer' | 'accounts';
 
 export type User = {
   id: string;

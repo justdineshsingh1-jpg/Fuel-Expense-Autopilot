@@ -3,8 +3,13 @@ export const ROLE_LABELS: Record<string, string> = {
   team_leader: 'Supervisor (Team Leader)',
   manager: 'Manager',
   managing_director: 'Managing Director (MD)',
+  developer: 'Developer (Full Admin)',
   accounts: 'Finance / Accounts',
 };
+
+export function isFullAdminRole(role?: string | null): boolean {
+  return role === 'managing_director' || role === 'developer';
+}
 
 export const STATUS_LABELS: Record<string, string> = {
   active: 'Active Shift',
