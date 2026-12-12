@@ -202,4 +202,34 @@ class TripService {
       flags: [],
     );
   }
+
+  Future<void> sendPresencePing({
+    required String userId,
+    required double lat,
+    required double lng,
+    double accuracy = 0.0,
+    double speed = 0.0,
+    double? distanceKm,
+    String? tripId,
+    String? address,
+  }) async {
+    if (userId.isEmpty || lat == 0.0 || lng == 0.0) return;
+    try {
+      await _apiService.client.post(
+        '${ApiConfig.baseUrl}/api/agent-alerts',
+        data: {
+          'user_id': userId,
+          if (tripId != null && tripId.isNotEmpty) 'trip_id': tripId,
+          'event_type': 'presence',
+          'lat': lat,
+          'lng': lng,
+          'accuracy': accuracy,
+          'speed': speed,
+          if (distanceKm != null) 'distance_km': distanceKm,
+          if (address != null && address.isNotEmpty) 'address': address,
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+        },
+      );
+    } catch (_) {}
+  }
 }

@@ -285,10 +285,10 @@ class TripProvider with ChangeNotifier {
         await _saveActiveTripLocally();
         notifyListeners();
 
-        // Sync active track to server every 10 new waypoints
+        // Sync active track to server immediately every 2 new waypoints so Admin Live Map stays current
         if (_activeTripId != null &&
-            _currentWaypoints.length >= 10 &&
-            _currentWaypoints.length - _lastSyncedServerCount >= 10) {
+            _currentWaypoints.length >= 2 &&
+            _currentWaypoints.length - _lastSyncedServerCount >= 2) {
           _lastSyncedServerCount = _currentWaypoints.length;
           _syncActiveWaypointsToServer();
         }
@@ -473,13 +473,40 @@ class TripProvider with ChangeNotifier {
     }
   }
 
+  DateTime? _lastPresencePingAt;
+
   void updateAuth(AuthProvider auth) {
     _authProvider = auth;
     if (auth.isAuthenticated) {
       _restoreActiveTripLocally().then((_) {
         loadTrips();
+        sendPresenceLocationPing();
       });
     }
+  }
+
+  Future<void> sendPresenceLocationPing() async {
+    final userId = _authProvider?.user?.id;
+    if (userId == null || userId.isEmpty) return;
+    final now = DateTime.now();
+    if (_lastPresencePingAt != null && now.difference(_lastPresencePingAt!).inSeconds < 60) {
+      return;
+    }
+    _lastPresencePingAt = now;
+    try {
+      final pos = await _locationService.getCurrentPositionSafe();
+      if (pos == null || pos.latitude == 0.0 || pos.longitude == 0.0) return;
+      await _tripService.sendPresencePing(
+        userId: userId,
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracy: pos.accuracy,
+        speed: pos.speed,
+        distanceKm: _isTripActive ? _liveDistance : null,
+        tripId: _isTripActive ? _activeTripId : null,
+        address: _currentAddress != 'Locating...' ? _currentAddress : null,
+      );
+    } catch (_) {}
   }
 
   bool _isTripStale(TripLog trip) {

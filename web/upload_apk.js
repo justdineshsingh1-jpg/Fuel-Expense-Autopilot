@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Streams live background GPS coordinates, speed, and distance every 30s while moving to the new Admin Live Location Map tab.',
+        releaseNotes: 'Streams full active route polylines from background service, reports logged-in user live presence on Admin Map, and ensures all user roles are trackable.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

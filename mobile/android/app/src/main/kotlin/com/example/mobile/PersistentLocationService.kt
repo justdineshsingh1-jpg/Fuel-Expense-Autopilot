@@ -114,6 +114,7 @@ class PersistentLocationService : Service(), SensorEventListener {
     private var isCurrentlyOffline = false
     private var lastHeartbeatMs: Long = 0L
     private var lastLivePingMs: Long = 0L
+    private var lastRouteSyncMs: Long = 0L
 
     private val gravity = FloatArray(3)
     private var warmupSamples = 0
@@ -144,11 +145,13 @@ class PersistentLocationService : Service(), SensorEventListener {
             if (elapsedLoc >= 15_000L) {
                 requestSingleFreshFix()
             }
-            // Send lightweight Admin Panel heartbeat every 2 minutes while online
+            // Send lightweight Admin Panel heartbeat & route sync every 2 minutes while online
             if (now - lastHeartbeatMs >= 120_000L && isNetworkAvailable(applicationContext)) {
                 lastHeartbeatMs = now
                 lastLivePingMs = now
+                lastRouteSyncMs = now
                 TrackerEngine.sendHeartbeatAsync(applicationContext)
+                TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
             }
             watchdogHandler.postDelayed(this, 15_000L)
         }
@@ -422,6 +425,10 @@ class PersistentLocationService : Service(), SensorEventListener {
                             lastHeartbeatMs = now
                             TrackerEngine.sendHeartbeatAsync(applicationContext)
                         }
+                        if (now - lastRouteSyncMs >= 45_000L && isNetworkAvailable(applicationContext)) {
+                            lastRouteSyncMs = now
+                            TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
+                        }
                     }
                 }
             }
@@ -453,6 +460,10 @@ class PersistentLocationService : Service(), SensorEventListener {
                                 lastLivePingMs = now
                                 lastHeartbeatMs = now
                                 TrackerEngine.sendHeartbeatAsync(applicationContext)
+                            }
+                            if (now - lastRouteSyncMs >= 45_000L && isNetworkAvailable(applicationContext)) {
+                                lastRouteSyncMs = now
+                                TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
                             }
                         }
                     }

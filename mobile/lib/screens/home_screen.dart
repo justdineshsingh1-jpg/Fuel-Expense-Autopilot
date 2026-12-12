@@ -78,7 +78,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _checkLocationAlwaysPermission();
       _checkGpsStatusAndPrompt();
       if (mounted) {
-        Provider.of<TripProvider>(context, listen: false).syncNativeWaypoints();
+        final tripProv = Provider.of<TripProvider>(context, listen: false);
+        tripProv.syncNativeWaypoints();
+        tripProv.sendPresenceLocationPing();
         AppUpdateService.checkAndPromptUpdate(context);
       }
     }

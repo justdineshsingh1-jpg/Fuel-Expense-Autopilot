@@ -3,6 +3,7 @@ package com.example.mobile
 import android.content.Context
 import android.location.Location
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -42,9 +43,11 @@ object TrackerEngine {
     private const val KEY_LAST_TIME_MS = "last_time_ms"
     private const val KEY_HAS_LAST = "has_last"
     private const val KEY_COUNT = "waypoint_count"
+    private const val KEY_LAST_SYNCED_WP_COUNT = "last_synced_wp_count"
     private const val TRACK_FILE_NAME = "active_route.jsonl"
     private const val ALERTS_FILE_NAME = "pending_alerts.jsonl"
     private const val ALERTS_API_URL = "https://fuel-expense-autopilot.vercel.app/api/agent-alerts"
+    private const val TRIPS_API_URL = "https://fuel-expense-autopilot.vercel.app/api/trips"
 
     private val lock = Any()
     private val alertLock = Any()
@@ -512,18 +515,68 @@ object TrackerEngine {
                 put("distance_km", totalKm)
                 put("timestamp", isoNow(System.currentTimeMillis()))
             }
-            postJson(obj.toString())
+            postJsonToUrl(ALERTS_API_URL, obj.toString())
         }
         flushPendingAlertsAsync(appCtx)
     }
 
-    private fun postJson(jsonBody: String): Boolean {
+    /**
+     * Uploads confirmed active GPS waypoints directly from background service to /api/trips
+     * so Admin Live Location Map renders the real-time road polyline even when UI app is closed.
+     */
+    fun syncActiveRouteToServerAsync(context: Context) {
+        val appCtx = context.applicationContext
+        networkExecutor.execute {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val userId = prefs.getString(KEY_USER_ID, "") ?: ""
+            val tripId = prefs.getString(KEY_TRIP_ID, "") ?: ""
+            if (userId.isEmpty() || !prefs.getBoolean(KEY_IS_ACTIVE, false)) return@execute
+            // Require backend UUID before uploading active map_history/<tripId>.json
+            if (tripId.length != 36 || !tripId.contains("-")) return@execute
+
+            val count = prefs.getInt(KEY_COUNT, 0)
+            val lastSynced = prefs.getInt(KEY_LAST_SYNCED_WP_COUNT, 0)
+            if (count <= 0 || count == lastSynced) return@execute
+
+            val wps = readTrackedWaypoints(appCtx)
+            if (wps.isEmpty()) return@execute
+
+            val wpArray = JSONArray()
+            for (wp in wps) {
+                val jo = JSONObject().apply {
+                    put("lat", wp["lat"])
+                    put("lng", wp["lng"])
+                    put("mode", wp["mode"] ?: "transit")
+                    put("timestamp", wp["timestamp"] ?: "")
+                    put("accuracy", wp["accuracy"] ?: 0.0)
+                    put("speed", wp["speed"] ?: 0.0)
+                }
+                wpArray.put(jo)
+            }
+
+            val totalKm = Double.fromBits(prefs.getLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(0.0)))
+            val body = JSONObject().apply {
+                put("trip_id", tripId)
+                put("user_id", userId)
+                put("approval_status", "active")
+                put("distance_km", totalKm)
+                put("waypoints", wpArray)
+            }
+            if (postJsonToUrl(TRIPS_API_URL, body.toString())) {
+                prefs.edit().putInt(KEY_LAST_SYNCED_WP_COUNT, count).apply()
+            }
+        }
+    }
+
+    private fun postJson(jsonBody: String): Boolean = postJsonToUrl(ALERTS_API_URL, jsonBody)
+
+    private fun postJsonToUrl(targetUrl: String, jsonBody: String): Boolean {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(ALERTS_API_URL).openConnection() as HttpURLConnection).apply {
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 6000
-                readTimeout = 6000
+                connectTimeout = 7000
+                readTimeout = 7000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
