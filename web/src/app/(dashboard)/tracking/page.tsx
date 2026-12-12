@@ -41,6 +41,7 @@ interface AgentDropdownOption {
   full_name: string;
   employee_code: string;
   role: string;
+  is_active?: boolean;
 }
 
 function getTodayIstIso(): string {
@@ -68,10 +69,15 @@ export default function AgentLocationDashboardPage() {
       .then((r) => r.json())
       .then((list) => {
         if (Array.isArray(list)) {
-          const field = list
-            .filter((u) => u.role === 'field_agent')
-            .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''));
-          setAgentOptions(field);
+          const activeUsers = list
+            .filter((u) => u.is_active !== false)
+            .sort((a, b) => {
+              const aRank = a.role === 'field_agent' ? 0 : 1;
+              const bRank = b.role === 'field_agent' ? 0 : 1;
+              if (aRank !== bRank) return aRank - bRank;
+              return (a.full_name || '').localeCompare(b.full_name || '');
+            });
+          setAgentOptions(activeUsers);
         }
       })
       .catch(() => {});
@@ -191,10 +197,10 @@ export default function AgentLocationDashboardPage() {
               onChange={(e) => setSelectedUserFilter(e.target.value)}
               className="bg-transparent text-sm font-semibold text-gray-800 focus:outline-none pr-2 max-w-[230px]"
             >
-              <option value="ALL">All Field Agents (Live Overview)</option>
+              <option value="ALL">All Logged-In Agents (Live Overview)</option>
               {agentOptions.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.full_name} {u.employee_code ? `(${u.employee_code})` : ''}
+                  {u.full_name} {u.employee_code ? `(${u.employee_code})` : ''}{u.role && u.role !== 'field_agent' ? ` — ${u.role.replace('_', ' ')}` : ''}
                 </option>
               ))}
             </select>

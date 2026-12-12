@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionsMap } from '@/lib/livePositionStore';
-import { reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
+import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,6 +9,7 @@ export interface LiveAgentStatusRecord {
   userId: string;
   employeeName: string;
   employeeCode: string;
+  role: string;
   department: string;
   vehicleDetails: string;
   status: 'live' | 'app_closed' | 'offline' | 'ended' | 'idle';
@@ -36,6 +37,27 @@ export interface LiveAgentStatusRecord {
 
 function getTodayIstIso(): string {
   return new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
+}
+
+function mergeWaypoints(
+  base: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>,
+  extra: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>
+) {
+  const combined = [...base, ...extra].filter((w) => w && w.lat && w.lng && w.lat !== 0 && w.lng !== 0);
+  combined.sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+  const deduped: typeof combined = [];
+  for (const pt of combined) {
+    const prev = deduped.length > 0 ? deduped[deduped.length - 1] : null;
+    if (!prev) {
+      deduped.push(pt);
+      continue;
+    }
+    const distM = haversineKm(prev.lat, prev.lng, pt.lat, pt.lng) * 1000;
+    if (distM >= 2.0 || pt.mode === 'start' || pt.mode === 'end') {
+      deduped.push(pt);
+    }
+  }
+  return deduped;
 }
 
 export async function GET(request: Request) {
@@ -89,9 +111,7 @@ export async function GET(request: Request) {
         : Promise.resolve({ data: null }),
     ]);
 
-    const users = (usersRes.data || []).filter((u: any) =>
-      targetUserId && targetUserId !== 'ALL' ? true : u.role === 'field_agent' && u.is_active !== false
-    );
+    const rawUsers = usersRes.data || [];
     const trips = tripsRes.data || [];
 
     const latestAlertByUser = new Map<string, { event_type: string; timestamp: string }>();
@@ -120,11 +140,21 @@ export async function GET(request: Request) {
       }
     }
 
+    // Include ALL active users who are field_agents OR logged into app with a trip or live GPS ping
+    const users = rawUsers.filter((u: any) => {
+      if (targetUserId && targetUserId !== 'ALL') return true;
+      if (u.is_active === false) return false;
+      if (u.role === 'field_agent') return true;
+      if (activeTripByUser.has(u.id) || latestTripByUser.has(u.id)) return true;
+      if (isToday && liveMap[u.id]?.lat && liveMap[u.id]?.lng) return true;
+      return false;
+    });
+
     // Fetch route map_history in parallel for matching trips (with userId_date fallback)
     const activeWaypointsByUser = new Map<string, any[]>();
     if (includeRoutes) {
       await Promise.allSettled(
-        users.slice(0, 25).map(async (u: any) => {
+        users.slice(0, 30).map(async (u: any) => {
           const t = activeTripByUser.get(u.id) || latestTripByUser.get(u.id);
           if (t?.id) {
             const { data } = await supabaseAdmin.storage
@@ -162,10 +192,10 @@ export async function GET(request: Request) {
         const lastAlert = latestAlertByUser.get(u.id) || null;
 
         let wps = activeWaypointsByUser.get(u.id) || [];
-        if (wps.length === 0 && lastTrip) {
-          const pts: any[] = [];
+        const tripEndpoints: any[] = [];
+        if (lastTrip) {
           if (lastTrip.start_lat && lastTrip.start_lng) {
-            pts.push({
+            tripEndpoints.push({
               lat: Number(lastTrip.start_lat),
               lng: Number(lastTrip.start_lng),
               mode: 'start',
@@ -173,14 +203,34 @@ export async function GET(request: Request) {
             });
           }
           if (lastTrip.end_lat && lastTrip.end_lng) {
-            pts.push({
+            tripEndpoints.push({
               lat: Number(lastTrip.end_lat),
               lng: Number(lastTrip.end_lng),
               mode: 'end',
               timestamp: lastTrip.end_capture_timestamp || lastTrip.updated_at,
             });
           }
-          wps = pts;
+        }
+
+        if (wps.length === 0 && tripEndpoints.length > 0) {
+          wps = tripEndpoints;
+        }
+
+        // Merge live breadcrumb trail captured by background pings when available
+        if (isToday && liveSnap) {
+          const sameTrip = !lastTrip || !liveSnap.trip_id || liveSnap.trip_id === lastTrip.id;
+          if (sameTrip && Array.isArray(liveSnap.trail) && liveSnap.trail.length > 0) {
+            wps = mergeWaypoints(wps, liveSnap.trail);
+          } else if (sameTrip && liveSnap.lat && liveSnap.lng) {
+            wps = mergeWaypoints(wps, [
+              {
+                lat: Number(liveSnap.lat),
+                lng: Number(liveSnap.lng),
+                timestamp: liveSnap.timestamp,
+                mode: 'transit',
+              },
+            ]);
+          }
         }
 
         const latestWp = wps.length > 0 ? wps[wps.length - 1] : null;
@@ -252,6 +302,12 @@ export async function GET(request: Request) {
           address = isToday ? 'No GPS signal recorded today' : `No shift recorded on ${targetDate}`;
         }
 
+        // Calculate polyline distance if live snapshot doesn't have it yet
+        let polylineKm = 0;
+        for (let i = 1; i < wps.length; i++) {
+          polylineKm += haversineKm(wps[i - 1].lat, wps[i - 1].lng, wps[i].lat, wps[i].lng);
+        }
+
         const startR =
           lastTrip?.start_reading !== undefined && lastTrip?.start_reading !== null
             ? Number(lastTrip.start_reading)
@@ -260,15 +316,13 @@ export async function GET(request: Request) {
           lastTrip?.end_reading !== undefined && lastTrip?.end_reading !== null
             ? Number(lastTrip.end_reading)
             : null;
-        const gpsDistKm = Number(
-          liveSnap?.distance_km ??
-            lastTrip?.osrm_calculated_km ??
-            lastTrip?.osrm_distance_km ??
-            0
+        const gpsDistKm = Math.max(
+          Number(liveSnap?.distance_km ?? lastTrip?.osrm_calculated_km ?? lastTrip?.osrm_distance_km ?? 0),
+          polylineKm
         );
         const claimedKm = Number(
           lastTrip?.distance_km ??
-            (startR !== null && endR !== null && endR >= startR ? endR - startR : gpsDistKm)
+            (startR !== null && endR !== null && endR > startR ? endR - startR : gpsDistKm)
         );
 
         let visitedLocations = '';
@@ -284,6 +338,7 @@ export async function GET(request: Request) {
           userId: u.id,
           employeeName: u.full_name || 'Field Agent',
           employeeCode: u.employee_code || u.id.substring(0, 6).toUpperCase(),
+          role: u.role || 'field_agent',
           department: u.department || 'Operations',
           vehicleDetails: u.vehicle_details || 'Own Bike',
           status,

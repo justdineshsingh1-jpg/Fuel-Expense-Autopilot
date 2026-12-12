@@ -148,7 +148,7 @@ export async function POST(request: Request) {
         .eq('approval_status', 'active');
     }
 
-    if (eventType === 'heartbeat') {
+    if (eventType === 'heartbeat' || eventType === 'presence') {
       return NextResponse.json({ ok: true, heartbeat: nowIso });
     }
 
