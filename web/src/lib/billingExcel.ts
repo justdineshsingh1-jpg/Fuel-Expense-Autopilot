@@ -23,6 +23,13 @@ export interface RawTripRow {
   misc_amount?: number | string | null;
   misc_particulars?: string | null;
   misc_bill_url?: string | null;
+  ocr_data?: {
+    vehicle_type?: string | null;
+    fuel_type?: string | null;
+    detected_amount?: number | string | null;
+  } | null;
+  vehicle_type?: string | null;
+  fuel_type?: string | null;
   locationText?: string | null;
   approval_status?: string | null;
   users?: {
@@ -101,6 +108,28 @@ function getAppKm(row: RawTripRow, claimedFallback: number): number {
   return claimedFallback;
 }
 
+function resolveTripVehicleType(row: RawTripRow, fallback?: string | null): string {
+  const raw = (row.vehicle_type || row.ocr_data?.vehicle_type || row.users?.vehicle_details || fallback || 'Own Bike').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('4') || lower.includes('car') || lower.includes('four')) return '4 Wheeler';
+  if (lower.includes('2') || lower.includes('two')) return '2 Wheeler';
+  return raw || 'Own Bike';
+}
+
+function resolveTripFuelType(row: RawTripRow): string {
+  const raw = (row.fuel_type || row.ocr_data?.fuel_type || 'Petrol').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('diesel')) return 'Diesel';
+  return 'Petrol';
+}
+
+function resolveConveyanceMode(vehicleType: string): string {
+  const lower = vehicleType.toLowerCase();
+  if (lower.includes('4') || lower.includes('car') || lower.includes('four')) return 'Cash/ 4W';
+  if (lower.includes('2') || lower.includes('two')) return 'Cash/ 2W';
+  return 'Cash/ Bike';
+}
+
 function styleRangeBorder(
   sheet: ExcelJS.Worksheet,
   startRow: number,
@@ -171,6 +200,7 @@ function populateAgentSheets(
 
   interface LogRowData {
     date: string;
+    vehicleType: string;
     startR: number;
     endR: number;
     distKm: number;
@@ -190,6 +220,9 @@ function populateAgentSheets(
     const miscAmt = Math.round(Number(t.misc_amount || 0));
     const liters = Number(t.fuel_liters || 0);
     const dStr = formatDisplayDateDDMMYYYY(t.log_date || '');
+    const vType = resolveTripVehicleType(t, agentMeta.vehicleDetails);
+    const fType = resolveTripFuelType(t);
+    const convMode = resolveConveyanceMode(vType);
 
     totalOdoKm += distKm;
     totalAppKm += appKm;
@@ -199,18 +232,19 @@ function populateAgentSheets(
 
     logRows.push({
       date: dStr,
+      vehicleType: vType,
       startR,
       endR,
       distKm,
       location: getLocationText(t),
-      fuelRemark: fuelAmt > 0 ? `Fuel: Rs.${fuelAmt}` : '-',
+      fuelRemark: fuelAmt > 0 ? `Fuel (${fType}): Rs.${fuelAmt}` : '-',
     });
 
     if (fuelAmt > 0) {
       expenseRows.push({
         date: dStr,
-        particulars: 'Fuel',
-        mode: 'Cash/ Bike',
+        particulars: `Fuel (${fType})`,
+        mode: convMode,
         purpose: 'Official',
         amount: fuelAmt,
         remarks: t.fuel_bill_url ? 'Bill Attached' : 'Claimed',
@@ -221,7 +255,7 @@ function populateAgentSheets(
       expenseRows.push({
         date: dStr,
         particulars: getParticularText(t),
-        mode: 'Cash/ Bike',
+        mode: convMode,
         purpose: 'Official',
         amount: miscAmt,
         remarks: t.misc_bill_url ? 'Bill Attached' : 'Claimed',
@@ -397,11 +431,12 @@ function populateAgentSheets(
   });
 
   logSheet.columns = [
-    { key: 'date', width: 17 },
+    { key: 'date', width: 15 },
+    { key: 'vehicle', width: 14 },
     { key: 'start', width: 14 },
     { key: 'end', width: 14 },
     { key: 'dist', width: 15 },
-    { key: 'location', width: 54 },
+    { key: 'location', width: 52 },
     { key: 'fuel', width: 28 },
   ];
 
@@ -409,25 +444,25 @@ function populateAgentSheets(
   logSheet.getCell('A1').value = 'Employee Name:';
   logSheet.getCell('A1').font = { name: 'Arial', size: 10.5, bold: true };
   logSheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
-  logSheet.mergeCells('B1:D1');
+  logSheet.mergeCells('B1:E1');
   logSheet.getCell('B1').value = `${agentMeta.fullName.toUpperCase()} (${agentMeta.employeeCode})`;
   logSheet.getCell('B1').font = { name: 'Arial', size: 10, bold: true };
   logSheet.getCell('B1').alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-  logSheet.getCell('E1').value = 'Period:';
-  logSheet.getCell('E1').font = { name: 'Arial', size: 10.5, bold: true };
-  logSheet.getCell('E1').alignment = { horizontal: 'right', vertical: 'middle' };
-  logSheet.getCell('F1').value = `${formatDisplayDateDDMMYYYY(opts.fromDate)} to ${formatDisplayDateDDMMYYYY(opts.toDate)}`;
+  logSheet.getCell('F1').value = 'Period:';
   logSheet.getCell('F1').font = { name: 'Arial', size: 10.5, bold: true };
-  logSheet.getCell('F1').alignment = { horizontal: 'center', vertical: 'middle' };
+  logSheet.getCell('F1').alignment = { horizontal: 'right', vertical: 'middle' };
+  logSheet.getCell('G1').value = `${formatDisplayDateDDMMYYYY(opts.fromDate)} to ${formatDisplayDateDDMMYYYY(opts.toDate)}`;
+  logSheet.getCell('G1').font = { name: 'Arial', size: 10.5, bold: true };
+  logSheet.getCell('G1').alignment = { horizontal: 'center', vertical: 'middle' };
   logSheet.getRow(1).height = 24;
 
   // Row 2: Column Headers
   const logHeader = logSheet.getRow(2);
-  logHeader.values = ['Date', 'Start Reading', 'End Reading', 'Distance in KM', 'Location', 'Fuel/Remarks'];
+  logHeader.values = ['Date', 'Vehicle Type', 'Start Reading', 'End Reading', 'Distance in KM', 'Location', 'Fuel/Remarks'];
   logHeader.font = { name: 'Arial', size: 10.5, bold: true };
   logHeader.alignment = { horizontal: 'center', vertical: 'middle' };
   logHeader.height = 20;
-  for (let c = 1; c <= 6; c++) {
+  for (let c = 1; c <= 7; c++) {
     logHeader.getCell(c).fill = {
       type: 'pattern',
       pattern: 'solid',
@@ -438,17 +473,18 @@ function populateAgentSheets(
   let logRowIdx = 3;
   for (const lr of logRows) {
     const r = logSheet.getRow(logRowIdx);
-    r.values = [lr.date, lr.startR, lr.endR, lr.distKm, lr.location, lr.fuelRemark];
+    r.values = [lr.date, lr.vehicleType, lr.startR, lr.endR, lr.distKm, lr.location, lr.fuelRemark];
     r.font = { name: 'Arial', size: 10 };
     r.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
     r.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' };
     r.getCell(3).alignment = { horizontal: 'center', vertical: 'middle' };
     r.getCell(4).alignment = { horizontal: 'center', vertical: 'middle' };
-    r.getCell(4).font = { name: 'Arial', size: 10, bold: true };
-    r.getCell(5).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-    r.getCell(6).alignment = { horizontal: 'left', vertical: 'middle' };
+    r.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
+    r.getCell(5).font = { name: 'Arial', size: 10, bold: true };
+    r.getCell(6).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+    r.getCell(7).alignment = { horizontal: 'left', vertical: 'middle' };
     if (lr.fuelRemark !== '-') {
-      r.getCell(6).font = { name: 'Arial', size: 10, bold: true };
+      r.getCell(7).font = { name: 'Arial', size: 10, bold: true };
     }
     r.height = lr.location.length > 52 ? 28 : 19;
     logRowIdx++;
@@ -460,22 +496,22 @@ function populateAgentSheets(
   }
 
   // Log Book Total Row
-  logSheet.mergeCells(logRowIdx, 1, logRowIdx, 3);
+  logSheet.mergeCells(logRowIdx, 1, logRowIdx, 4);
   const logTotalRow = logSheet.getRow(logRowIdx);
   logTotalRow.getCell(1).value = 'Total';
   logTotalRow.getCell(1).font = { name: 'Arial', size: 11, bold: true };
   logTotalRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
-  logTotalRow.getCell(4).value = totalOdoKm;
-  logTotalRow.getCell(4).font = { name: 'Arial', size: 11, bold: true };
-  logTotalRow.getCell(4).numFmt = '#,##0';
-  logTotalRow.getCell(4).alignment = { horizontal: 'center', vertical: 'middle' };
-  logTotalRow.getCell(6).value = `Total Fuel: Rs.${totalFuel}`;
-  logTotalRow.getCell(6).font = { name: 'Arial', size: 10.5, bold: true };
-  logTotalRow.getCell(6).alignment = { horizontal: 'left', vertical: 'middle' };
+  logTotalRow.getCell(5).value = totalOdoKm;
+  logTotalRow.getCell(5).font = { name: 'Arial', size: 11, bold: true };
+  logTotalRow.getCell(5).numFmt = '#,##0';
+  logTotalRow.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
+  logTotalRow.getCell(7).value = `Total Fuel: Rs.${totalFuel}`;
+  logTotalRow.getCell(7).font = { name: 'Arial', size: 10.5, bold: true };
+  logTotalRow.getCell(7).alignment = { horizontal: 'left', vertical: 'middle' };
   logTotalRow.height = 22;
 
-  styleRangeBorder(logSheet, 1, logRowIdx, 1, 6, THIN_BORDER);
-  styleRangeBorder(logSheet, logRowIdx, logRowIdx, 1, 6, MED_BOTTOM_BORDER);
+  styleRangeBorder(logSheet, 1, logRowIdx, 1, 7, THIN_BORDER);
+  styleRangeBorder(logSheet, logRowIdx, logRowIdx, 1, 7, MED_BOTTOM_BORDER);
 }
 
 export function computeBillingSummary(opts: BuildBillingWorkbookOptions): {
@@ -548,6 +584,7 @@ export function computeBillingSummary(opts: BuildBillingWorkbookOptions): {
     let liters = 0;
     let settledCount = 0;
     let pendingOrOtherCount = 0;
+    const seenVehicles = new Set<string>();
 
     for (const t of trips) {
       const cKm = getClaimedKm(t);
@@ -557,12 +594,22 @@ export function computeBillingSummary(opts: BuildBillingWorkbookOptions): {
       fuelAmt += Math.round(Number(t.fuel_amount || 0));
       miscAmt += Math.round(Number(t.misc_amount || 0));
       liters += Number(t.fuel_liters || 0);
+      const vType = resolveTripVehicleType(t, meta.vehicleDetails);
+      if (vType && vType !== 'Own Bike') seenVehicles.add(vType);
       if (t.approval_status === 'finance_settled' || t.approval_status === 'approved' || t.approval_status === 'md_approved') {
         settledCount++;
       } else {
         pendingOrOtherCount++;
       }
     }
+
+    const effectiveVehicle =
+      seenVehicles.size > 1
+        ? Array.from(seenVehicles).join(' / ')
+        : seenVehicles.size === 1
+          ? Array.from(seenVehicles)[0]
+          : meta.vehicleDetails;
+    meta.vehicleDetails = effectiveVehicle;
 
     const estLiters = fuelAmt > 0 ? fuelAmt / opts.fuelPrice : liters;
     const odoMileage = odoKm > 0 && estLiters > 0 ? Number((odoKm / estLiters).toFixed(2)) : 0;
@@ -769,6 +816,7 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
   expAllSheet.columns = [
     { key: 'code', width: 12 },
     { key: 'name', width: 25 },
+    { key: 'vehicle', width: 13 },
     { key: 'date', width: 13 },
     { key: 'particulars', width: 28 },
     { key: 'mode', width: 13 },
@@ -777,18 +825,18 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
     { key: 'remarks', width: 16 },
     { key: 'status', width: 16 },
   ];
-  expAllSheet.mergeCells('A1:I1');
+  expAllSheet.mergeCells('A1:J1');
   expAllSheet.getCell('A1').value = `LOCAL CONVEYANCE EXPENSE LEDGER — ALL AGENTS (${opts.periodDisplayLabel})`;
   expAllSheet.getCell('A1').font = { name: 'Arial', size: 12, bold: true };
   expAllSheet.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
   expAllSheet.getRow(1).height = 22;
 
   const eaHeader = expAllSheet.getRow(2);
-  eaHeader.values = ['Emp Code', 'Agent Name', 'Date', 'Particulars', 'Mode', 'Purpose', 'Amount (Rs.)', 'Remarks', 'Status'];
+  eaHeader.values = ['Emp Code', 'Agent Name', 'Vehicle Type', 'Date', 'Particulars', 'Mode', 'Purpose', 'Amount (Rs.)', 'Remarks', 'Status'];
   eaHeader.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
   eaHeader.alignment = { horizontal: 'center', vertical: 'middle' };
   eaHeader.height = 22;
-  for (let c = 1; c <= 9; c++) {
+  for (let c = 1; c <= 10; c++) {
     eaHeader.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
   }
 
@@ -802,16 +850,17 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
   logAllSheet.columns = [
     { key: 'code', width: 12 },
     { key: 'name', width: 25 },
+    { key: 'vehicle', width: 13 },
     { key: 'date', width: 13 },
     { key: 'startR', width: 14 },
     { key: 'endR', width: 14 },
     { key: 'odoKm', width: 14 },
     { key: 'gpsKm', width: 14 },
-    { key: 'location', width: 48 },
-    { key: 'fuelRemark', width: 20 },
+    { key: 'location', width: 46 },
+    { key: 'fuelRemark', width: 24 },
     { key: 'status', width: 16 },
   ];
-  logAllSheet.mergeCells('A1:J1');
+  logAllSheet.mergeCells('A1:K1');
   logAllSheet.getCell('A1').value = `CONSOLIDATED VEHICLE LOG BOOK — ALL AGENTS (${opts.periodDisplayLabel})`;
   logAllSheet.getCell('A1').font = { name: 'Arial', size: 12, bold: true };
   logAllSheet.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -821,6 +870,7 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
   laHeader.values = [
     'Emp Code',
     'Agent Name',
+    'Vehicle Type',
     'Date',
     'Start Reading',
     'End Reading',
@@ -833,7 +883,7 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
   laHeader.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
   laHeader.alignment = { horizontal: 'center', vertical: 'middle' };
   laHeader.height = 22;
-  for (let c = 1; c <= 10; c++) {
+  for (let c = 1; c <= 11; c++) {
     laHeader.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
   }
 
@@ -856,6 +906,9 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
       const miscAmt = Math.round(Number(t.misc_amount || 0));
       const dStr = formatDisplayDateDDMMYYYY(t.log_date || '');
       const statusLabel = (t.approval_status || 'pending').toUpperCase();
+      const vType = resolveTripVehicleType(t, meta.vehicleDetails);
+      const fType = resolveTripFuelType(t);
+      const convMode = resolveConveyanceMode(vType);
 
       laTotalKm += distKm;
       laTotalFuel += fuelAmt;
@@ -864,13 +917,14 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
       lr.values = [
         meta.employeeCode,
         meta.fullName,
+        vType,
         dStr,
         startR,
         endR,
         distKm,
         appKm,
         getLocationText(t),
-        fuelAmt > 0 ? `Fuel: Rs.${fuelAmt}` : '-',
+        fuelAmt > 0 ? `Fuel (${fType}): Rs.${fuelAmt}` : '-',
         statusLabel,
       ];
       lr.font = { name: 'Arial', size: 10 };
@@ -879,6 +933,7 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
       lr.getCell(5).alignment = { horizontal: 'center' };
       lr.getCell(6).alignment = { horizontal: 'center' };
       lr.getCell(7).alignment = { horizontal: 'center' };
+      lr.getCell(8).alignment = { horizontal: 'center' };
       laRowIdx++;
 
       if (fuelAmt > 0) {
@@ -887,16 +942,17 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
         er.values = [
           meta.employeeCode,
           meta.fullName,
+          vType,
           dStr,
-          'Fuel',
-          'Cash/ Bike',
+          `Fuel (${fType})`,
+          convMode,
           'Official',
           fuelAmt,
           t.fuel_bill_url ? 'Bill Attached' : 'Claimed',
           statusLabel,
         ];
         er.font = { name: 'Arial', size: 10 };
-        er.getCell(7).numFmt = '#,##0';
+        er.getCell(8).numFmt = '#,##0';
         eaRowIdx++;
       }
 
@@ -906,16 +962,17 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
         er.values = [
           meta.employeeCode,
           meta.fullName,
+          vType,
           dStr,
-          getLocationText(t) !== 'Field Operations' ? getLocationText(t) : 'Misc / Servicing',
-          'Cash/ Bike',
+          getParticularText(t),
+          convMode,
           'Official',
           miscAmt,
           t.misc_bill_url ? 'Bill Attached' : 'Claimed',
           statusLabel,
         ];
         er.font = { name: 'Arial', size: 10 };
-        er.getCell(7).numFmt = '#,##0';
+        er.getCell(8).numFmt = '#,##0';
         eaRowIdx++;
       }
     }
@@ -923,25 +980,25 @@ export async function generateBillingExcelBuffer(opts: BuildBillingWorkbookOptio
     if (fixedMobile > 0 && trips.length > 0) {
       eaTotal += fixedMobile;
       const mr = expAllSheet.getRow(eaRowIdx);
-      mr.values = [meta.employeeCode, meta.fullName, '', 'Mobile Recharge', '', '', fixedMobile, '', 'MONTHLY'];
+      mr.values = [meta.employeeCode, meta.fullName, meta.vehicleDetails || '', '', 'Mobile Recharge', '', '', fixedMobile, '', 'MONTHLY'];
       mr.font = { name: 'Arial', size: 10 };
-      mr.getCell(7).numFmt = '#,##0';
+      mr.getCell(8).numFmt = '#,##0';
       eaRowIdx++;
     }
   }
 
   // Totals for flat ledgers
   const eaTotalRow = expAllSheet.getRow(eaRowIdx);
-  eaTotalRow.values = ['TOTAL', '', '', '', '', '', eaTotal, '', ''];
+  eaTotalRow.values = ['TOTAL', '', '', '', '', '', '', eaTotal, '', ''];
   eaTotalRow.font = { name: 'Arial', size: 10.5, bold: true };
-  eaTotalRow.getCell(7).numFmt = '#,##0';
-  styleRangeBorder(expAllSheet, 2, eaRowIdx, 1, 9, THIN_BORDER);
+  eaTotalRow.getCell(8).numFmt = '#,##0';
+  styleRangeBorder(expAllSheet, 2, eaRowIdx, 1, 10, THIN_BORDER);
 
   const laTotalRow = logAllSheet.getRow(laRowIdx);
-  laTotalRow.values = ['TOTAL', '', '', '', '', laTotalKm, '', '', `Total Fuel: Rs.${laTotalFuel}`, ''];
+  laTotalRow.values = ['TOTAL', '', '', '', '', '', laTotalKm, '', '', `Total Fuel: Rs.${laTotalFuel}`, ''];
   laTotalRow.font = { name: 'Arial', size: 10.5, bold: true };
-  laTotalRow.getCell(6).numFmt = '#,##0';
-  styleRangeBorder(logAllSheet, 2, laRowIdx, 1, 10, THIN_BORDER);
+  laTotalRow.getCell(7).numFmt = '#,##0';
+  styleRangeBorder(logAllSheet, 2, laRowIdx, 1, 11, THIN_BORDER);
 
   const raw = await wb.xlsx.writeBuffer();
   return { buffer: new Uint8Array(raw), summary: summaries };

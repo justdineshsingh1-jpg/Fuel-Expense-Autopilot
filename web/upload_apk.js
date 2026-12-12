@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Streams full active route polylines from background service, reports logged-in user live presence on Admin Map, and ensures all user roles are trackable.',
+        releaseNotes: 'Added Vehicle Type (2 Wheeler / 4 Wheeler) selector on shift start & Fuel / Diesel expense type option synced across Admin Panel and Excel reports.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

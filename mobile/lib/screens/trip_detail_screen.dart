@@ -45,6 +45,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     );
     final remarksCtrl = TextEditingController(text: initialRemarks);
     String? capturedImageUrl = initialImageUrl;
+    String selectedFuelType = _trip.fuelBill?.fuelType == 'Diesel' ? 'Diesel' : 'Petrol';
     bool isSaving = false;
 
     showModalBottomSheet(
@@ -90,7 +91,35 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                         contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       ),
                     ),
-                    if (billType != 'fuel') ...[
+                    if (billType == 'fuel') ...[
+                      const SizedBox(height: 12),
+                      const Text('Fuel Type *', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: ['Petrol', 'Diesel'].map((ft) {
+                          final active = selectedFuelType == ft;
+                          return Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: ft == 'Petrol' ? 6 : 0, left: ft == 'Diesel' ? 6 : 0),
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: active ? const Color(0xFF1D5BB5).withOpacity(0.1) : null,
+                                  side: BorderSide(color: active ? const Color(0xFF1D5BB5) : Colors.grey.shade400),
+                                ),
+                                onPressed: isSaving ? null : () => modalSetState(() { selectedFuelType = ft; }),
+                                child: Text(
+                                  'Fuel / $ft',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: active ? const Color(0xFF1D5BB5) : Colors.black87,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ] else ...[
                       const SizedBox(height: 12),
                       const Text('Remarks / Details', style: TextStyle(fontWeight: FontWeight.bold)),
                       const SizedBox(height: 6),
@@ -183,6 +212,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                             amount: amt,
                             imageUrl: capturedImageUrl!,
                             remarks: remarksCtrl.text.trim(),
+                            fuelType: billType == 'fuel' ? selectedFuelType : null,
                           );
 
                           if (ctx.mounted) Navigator.pop(ctx);
@@ -194,7 +224,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                                   fuelBill: FuelBill(
                                     amount: amt,
                                     imageUrl: capturedImageUrl!,
-                                    fuelType: 'Petrol',
+                                    fuelType: selectedFuelType,
                                     remarks: '',
                                   ),
                                 );
@@ -248,9 +278,27 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Header
-            Text(
-              'Date: ${DateFormat('MMMM dd, yyyy').format(_trip.date)}',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Date: ${DateFormat('MMMM dd, yyyy').format(_trip.date)}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                if (_trip.vehicleType != null && _trip.vehicleType!.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.indigo.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.indigo.shade200),
+                    ),
+                    child: Text(
+                      _trip.vehicleType!,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.indigo.shade800),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 24),
 

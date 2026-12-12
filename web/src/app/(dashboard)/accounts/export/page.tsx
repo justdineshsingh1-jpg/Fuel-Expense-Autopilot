@@ -571,6 +571,7 @@ export default function BillingDataDownloadPage() {
               <tr>
                 <th className="px-4 py-3 font-semibold">Emp Code</th>
                 <th className="px-4 py-3 font-semibold">Agent Name</th>
+                <th className="px-4 py-3 font-semibold">Vehicle Type</th>
                 <th className="px-4 py-3 font-semibold text-center">Shifts</th>
                 <th className="px-4 py-3 font-semibold text-right">Odometer KM</th>
                 <th className="px-4 py-3 font-semibold text-right">App GPS KM</th>
@@ -584,14 +585,14 @@ export default function BillingDataDownloadPage() {
             <tbody className="divide-y divide-gray-200">
               {loadingPreview ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-10 text-center text-gray-500">
+                  <td colSpan={11} className="px-4 py-10 text-center text-gray-500">
                     <Loader2 className="h-5 w-5 animate-spin inline mr-2 text-blue-600" />
                     Loading billing records...
                   </td>
                 </tr>
               ) : previewRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-10 text-center text-gray-500">
+                  <td colSpan={11} className="px-4 py-10 text-center text-gray-500">
                     No billing shifts found matching the selected filters.
                   </td>
                 </tr>
@@ -600,6 +601,7 @@ export default function BillingDataDownloadPage() {
                   <tr key={row.userId} className="hover:bg-gray-50">
                     <td className="px-4 py-3 font-mono text-xs text-gray-600">{row.employeeCode}</td>
                     <td className="px-4 py-3 font-semibold text-gray-900">{row.employeeName}</td>
+                    <td className="px-4 py-3 text-xs font-semibold text-indigo-700 whitespace-nowrap">{row.vehicleDetails}</td>
                     <td className="px-4 py-3 text-center">{row.shiftsCount}</td>
                     <td className="px-4 py-3 text-right font-medium">{row.odoKm.toLocaleString()} KM</td>
                     <td className="px-4 py-3 text-right text-gray-600">{row.appKm.toLocaleString()} KM</td>
@@ -619,7 +621,7 @@ export default function BillingDataDownloadPage() {
             {previewRows.length > 0 && !loadingPreview && (
               <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-gray-900">
                 <tr>
-                  <td className="px-4 py-3" colSpan={2}>
+                  <td className="px-4 py-3" colSpan={3}>
                     TOTAL ({previewRows.length} {previewRows.length === 1 ? 'Agent' : 'Agents'})
                   </td>
                   <td className="px-4 py-3 text-center">{totals.shifts}</td>

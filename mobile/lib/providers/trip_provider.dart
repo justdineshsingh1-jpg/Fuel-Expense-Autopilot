@@ -33,6 +33,8 @@ class TripProvider with ChangeNotifier {
   String _miscRemarks = '';
   String? _fuelBillUrl;
   String? _miscBillUrl;
+  String _vehicleType = '2 Wheeler';
+  String _fuelType = 'Petrol';
 
   StreamSubscription<dynamic>? _waypointSub;
   int _lastSyncedServerCount = 0;
@@ -40,6 +42,7 @@ class TripProvider with ChangeNotifier {
 
   // Persistence Key (stores lightweight shift metadata ONLY; waypoints live in native active_route.jsonl)
   static const String _activeTripPrefsKey = 'persisted_active_trip_state';
+  static const String _preferredVehiclePrefsKey = 'preferred_vehicle_type';
   DateTime? _activeTripStartedAt;
   String? _justEndedTripId;
 
@@ -59,6 +62,8 @@ class TripProvider with ChangeNotifier {
   String? get fuelBillUrl => _fuelBillUrl;
   String? get miscBillUrl => _miscBillUrl;
   String get miscRemarks => _miscRemarks;
+  String get vehicleType => _vehicleType;
+  String get fuelType => _fuelType;
   bool get isOnline => _isOnline;
 
   // Check if active trip is stale (from yesterday or >16 hours old)
@@ -96,6 +101,8 @@ class TripProvider with ChangeNotifier {
         'miscAmount': _miscAmount,
         'miscBillUrl': _miscBillUrl,
         'miscRemarks': _miscRemarks,
+        'vehicleType': _vehicleType,
+        'fuelType': _fuelType,
       };
       await prefs.setString(_activeTripPrefsKey, jsonEncode(data));
     } catch (e) {
@@ -105,6 +112,13 @@ class TripProvider with ChangeNotifier {
 
   Future<void> init(AuthProvider auth) async {
     _authProvider = auth;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedVehicle = prefs.getString(_preferredVehiclePrefsKey);
+      if (savedVehicle != null && (savedVehicle == '2 Wheeler' || savedVehicle == '4 Wheeler')) {
+        _vehicleType = savedVehicle;
+      }
+    } catch (_) {}
     await _restoreActiveTripLocally();
     if (auth.isAuthenticated) {
       loadTrips();
@@ -166,6 +180,8 @@ class TripProvider with ChangeNotifier {
         _miscAmount = (data['miscAmount'] as num?)?.toDouble() ?? 0.0;
         _miscBillUrl = data['miscBillUrl']?.toString();
         _miscRemarks = data['miscRemarks']?.toString() ?? '';
+        _vehicleType = data['vehicleType']?.toString() ?? _vehicleType;
+        _fuelType = data['fuelType']?.toString() ?? 'Petrol';
 
         // Pull full crash-proof polyline from native active_route.jsonl
         final nativePts = await _locationService.getNativeTrackedWaypoints();
@@ -330,7 +346,7 @@ class TripProvider with ChangeNotifier {
           ? FuelBill(
               amount: _fuelAmount,
               imageUrl: _fuelBillUrl ?? '',
-              fuelType: 'Petrol',
+              fuelType: _fuelType,
               remarks: '',
             )
           : null,
@@ -339,6 +355,7 @@ class TripProvider with ChangeNotifier {
       miscRemarks: _miscRemarks,
       status: 'Active',
       flags: [],
+      vehicleType: _vehicleType,
     );
 
     final idx = _trips.indexWhere((t) => t.status.toLowerCase() == 'active' || (t.id != null && t.id == _activeTripId));
@@ -349,11 +366,21 @@ class TripProvider with ChangeNotifier {
     }
   }
 
+  bool _isFuelExpenseType(String type) {
+    final lower = type.toLowerCase();
+    return lower.contains('fuel') || lower.contains('petrol') || lower.contains('diesel');
+  }
+
+  String _extractFuelType(String type) {
+    return type.toLowerCase().contains('diesel') ? 'Diesel' : 'Petrol';
+  }
+
   Future<bool> addExpense(String type, double amount, String remarks, String imageUrl) async {
     try {
-      if (type.toLowerCase().contains('fuel') || type.toLowerCase().contains('petrol')) {
+      if (_isFuelExpenseType(type)) {
         _fuelAmount += amount;
         _fuelBillUrl = imageUrl;
+        _fuelType = _extractFuelType(type);
       } else {
         _miscAmount += amount;
         _miscRemarks += '$type: $remarks ($amount) | ';
@@ -372,6 +399,8 @@ class TripProvider with ChangeNotifier {
             'approval_status': 'active',
             'fuel_amount': _fuelAmount,
             'fuel_bill_url': _fuelBillUrl,
+            'fuel_type': _fuelType,
+            'vehicle_type': _vehicleType,
             'misc_amount': _miscAmount,
             'misc_bill_url': _miscBillUrl,
             'misc_particulars': _miscRemarks,
@@ -399,9 +428,10 @@ class TripProvider with ChangeNotifier {
 
   Future<bool> editExpense(String type, double amount, String remarks, String imageUrl) async {
     try {
-      if (type.toLowerCase().contains('fuel') || type.toLowerCase().contains('petrol')) {
+      if (_isFuelExpenseType(type)) {
         _fuelAmount = amount;
         _fuelBillUrl = imageUrl;
+        _fuelType = _extractFuelType(type);
       } else {
         _miscAmount = amount;
         _miscRemarks = remarks;
@@ -420,6 +450,8 @@ class TripProvider with ChangeNotifier {
             'approval_status': 'active',
             'fuel_amount': _fuelAmount,
             'fuel_bill_url': _fuelBillUrl,
+            'fuel_type': _fuelType,
+            'vehicle_type': _vehicleType,
             'misc_amount': _miscAmount,
             'misc_bill_url': _miscBillUrl,
             'misc_particulars': _miscRemarks,
@@ -451,17 +483,21 @@ class TripProvider with ChangeNotifier {
     required double amount,
     required String imageUrl,
     String? remarks,
+    String? fuelType,
   }) async {
     try {
+      final isFuel = _isFuelExpenseType(billType);
+      final resolvedFuel = fuelType ?? _extractFuelType(billType);
       final payload = {
         'action': 'update_bill',
         'trip_id': tripId,
         'user_id': _authProvider?.user?.id ?? '',
-        if (billType.toLowerCase().contains('fuel')) 'fuel_amount': amount,
-        if (billType.toLowerCase().contains('fuel')) 'fuel_bill_url': imageUrl,
-        if (!billType.toLowerCase().contains('fuel')) 'misc_amount': amount,
-        if (!billType.toLowerCase().contains('fuel')) 'misc_bill_url': imageUrl,
-        if (!billType.toLowerCase().contains('fuel') && remarks != null) 'misc_particulars': remarks,
+        if (isFuel) 'fuel_amount': amount,
+        if (isFuel) 'fuel_bill_url': imageUrl,
+        if (isFuel) 'fuel_type': resolvedFuel,
+        if (!isFuel) 'misc_amount': amount,
+        if (!isFuel) 'misc_bill_url': imageUrl,
+        if (!isFuel && remarks != null) 'misc_particulars': remarks,
       };
 
       await _tripService.saveTrip(payload);
@@ -639,13 +675,19 @@ class TripProvider with ChangeNotifier {
     }
   }
 
-  Future<bool> startTrip(String startReading, String imageUrl) async {
+  Future<bool> startTrip(String startReading, String imageUrl, {String vehicleType = '2 Wheeler'}) async {
     _isLoading = true;
     notifyListeners();
     try {
       _justEndedTripId = null;
       _startReading = startReading;
       _startOdometerImageUrl = imageUrl;
+      _vehicleType = vehicleType;
+      _fuelType = 'Petrol';
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_preferredVehiclePrefsKey, vehicleType);
+      } catch (_) {}
       _fuelAmount = 0.0;
       _miscAmount = 0.0;
       _miscRemarks = '';
@@ -686,6 +728,7 @@ class TripProvider with ChangeNotifier {
         'start_reading': startReading,
         'start_odometer_image_url': imageUrl,
         'start_capture_timestamp': DateTime.now().toIso8601String(),
+        'vehicle_type': _vehicleType,
         if (startPos != null) 'start_lat': startPos.latitude,
         if (startPos != null) 'start_lng': startPos.longitude,
       };
@@ -777,6 +820,8 @@ class TripProvider with ChangeNotifier {
         if (_currentWaypoints.isNotEmpty) 'start_lng': _currentWaypoints.first['lng'],
         'fuel_amount': _fuelAmount,
         'fuel_bill_url': _fuelBillUrl,
+        'fuel_type': _fuelType,
+        'vehicle_type': _vehicleType,
         'misc_amount': _miscAmount,
         'misc_bill_url': _miscBillUrl,
         'misc_particulars': _miscRemarks.isEmpty ? 'Ended via app' : _miscRemarks,

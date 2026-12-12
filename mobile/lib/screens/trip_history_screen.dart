@@ -196,6 +196,22 @@ class _TripHistoryScreenState extends State<TripHistoryScreen> {
                                               : 'Reading: ${trip.startReading.toStringAsFixed(0)} → ${trip.endReading.toStringAsFixed(0)} KM',
                                             style: const TextStyle(fontSize: 13, color: Colors.grey),
                                           ),
+                                          if (trip.vehicleType != null && trip.vehicleType!.isNotEmpty) ...[
+                                            const SizedBox(height: 4),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.indigo.shade50,
+                                                borderRadius: BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                trip.fuelBill != null
+                                                    ? '${trip.vehicleType} • Fuel (${trip.fuelBill!.fuelType})'
+                                                    : trip.vehicleType!,
+                                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.indigo.shade800),
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ),

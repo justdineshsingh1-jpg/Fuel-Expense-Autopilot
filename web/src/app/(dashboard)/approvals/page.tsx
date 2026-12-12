@@ -45,6 +45,8 @@ export default function ApprovalsPage() {
           const computedDist = endR >= startR ? (endR - startR) : 0;
           const claimedKm = (d.distance_km !== null && d.distance_km !== undefined) ? Number(d.distance_km) : computedDist;
           const totalAmount = (Number(d.fuel_amount) || 0) + (Number(d.misc_amount) || 0);
+          const vehicleType = d.vehicle_type || d.ocr_data?.vehicle_type || d.users?.vehicle_details || '2 Wheeler';
+          const fuelType = d.fuel_type || d.ocr_data?.fuel_type || (Number(d.fuel_amount) > 0 ? 'Petrol' : null);
           const variance = Math.abs(Number(d.variance_percent || 0));
           const flags = d.fraud_flags || [];
 
@@ -103,6 +105,8 @@ export default function ApprovalsPage() {
             employeeName: d.users?.full_name || ('Executive ' + d.user_id.substring(0, 4)),
             employeeCode: d.users?.employee_code || d.user_id.substring(0, 6).toUpperCase(),
             department: d.users?.department || 'Field Operations',
+            vehicleType,
+            fuelType,
             userId: d.user_id,
             logDate: d.log_date,
             startReading: startR,
@@ -671,6 +675,7 @@ export default function ApprovalsPage() {
                 </th>
                 <th className="px-3 py-3 font-medium">Date & Time</th>
                 <th className="px-3 py-3 font-medium">Employee / Team</th>
+                <th className="px-3 py-3 font-medium">Vehicle / Fuel</th>
                 <th className="px-3 py-3 font-medium">Odometer (KM)</th>
                 <th className="px-3 py-3 font-medium">GPS Map & Variance</th>
                 <th className="px-3 py-3 font-medium">Expense & Limit</th>
@@ -683,14 +688,14 @@ export default function ApprovalsPage() {
             <tbody className="divide-y divide-gray-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-gray-500">
+                  <td colSpan={11} className="py-12 text-center text-gray-500">
                     <div className="animate-spin h-6 w-6 border-2 border-primary border-t-transparent rounded-full mx-auto mb-2"></div>
                     Loading claim records...
                   </td>
                 </tr>
               ) : filteredTrips.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-gray-500">
+                  <td colSpan={11} className="py-12 text-center text-gray-500">
                     <div className="max-w-sm mx-auto space-y-2">
                       <ShieldCheck className="h-10 w-10 text-gray-300 mx-auto" />
                       <p className="font-medium text-gray-700">No claims match this filter</p>
@@ -736,6 +741,30 @@ export default function ApprovalsPage() {
                           <div className="text-xs text-gray-500">
                             {row.employeeCode} • {row.department}
                           </div>
+                        </td>
+
+                        {/* Vehicle / Fuel */}
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span className={cn(
+                            "text-[11px] font-bold px-2 py-0.5 rounded-full border inline-block",
+                            String(row.vehicleType).toLowerCase().includes('4')
+                              ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                              : "bg-sky-50 text-sky-700 border-sky-200"
+                          )}>
+                            {row.vehicleType}
+                          </span>
+                          {row.fuelAmount > 0 && row.fuelType && (
+                            <div className="text-[11px] font-semibold mt-1">
+                              <span className={cn(
+                                "px-1.5 py-0.5 rounded",
+                                row.fuelType === 'Diesel'
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-emerald-50 text-emerald-700"
+                              )}>
+                                Fuel: {row.fuelType}
+                              </span>
+                            </div>
+                          )}
                         </td>
 
                         {/* Odometer */}
@@ -884,7 +913,7 @@ export default function ApprovalsPage() {
                       {/* Expanded Content Drawer */}
                       {expandedRows.has(row.id) && (
                         <tr className="bg-slate-50 border-b border-gray-200">
-                          <td colSpan={10} className="px-6 py-6">
+                          <td colSpan={11} className="px-6 py-6">
                             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                               
                               {/* Evidence Photos */}
@@ -946,6 +975,10 @@ export default function ApprovalsPage() {
                                     <span>{row.employeeCode}</span>
                                   </div>
                                   <div className="flex justify-between">
+                                    <span className="text-gray-500">Vehicle Type:</span>
+                                    <span className="font-semibold text-gray-900">{row.vehicleType}</span>
+                                  </div>
+                                  <div className="flex justify-between">
                                     <span className="text-gray-500">Odometer Distance:</span>
                                     <span className="font-bold">{row.claimedKm} KM</span>
                                   </div>
@@ -960,7 +993,7 @@ export default function ApprovalsPage() {
                                     </span>
                                   </div>
                                   <div className="flex justify-between">
-                                    <span className="text-gray-500">Fuel Amount:</span>
+                                    <span className="text-gray-500">Fuel Expense ({row.fuelType || 'Petrol'}):</span>
                                     <span>{formatCurrency(row.fuelAmount)}</span>
                                   </div>
                                   <div className="flex justify-between">

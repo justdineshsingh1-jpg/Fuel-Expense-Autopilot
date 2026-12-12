@@ -285,6 +285,14 @@ export default function ApprovalDetailPage() {
                   <p className="text-xs font-medium text-gray-500 mb-1 flex items-center gap-1.5"><User className="h-3.5 w-3.5" /> Employee</p>
                   <p className="font-bold text-gray-900">{trip.users?.full_name || 'Field Executive'}</p>
                   <p className="text-xs text-gray-500">{trip.users?.employee_code || trip.user_id.substring(0, 6)} • {trip.users?.department || 'Operations'}</p>
+                  <span className={cn(
+                    "inline-block mt-1.5 text-[11px] font-bold px-2 py-0.5 rounded-full border",
+                    String(trip.vehicle_type || trip.ocr_data?.vehicle_type || '').toLowerCase().includes('4')
+                      ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                      : "bg-sky-50 text-sky-700 border-sky-200"
+                  )}>
+                    {trip.vehicle_type || trip.ocr_data?.vehicle_type || trip.users?.vehicle_details || '2 Wheeler'}
+                  </span>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-gray-500 mb-1">Odometer Distance</p>
@@ -377,7 +385,9 @@ export default function ApprovalDetailPage() {
 
                 {/* Fuel Bill */}
                 <div>
-                  <p className="text-xs font-semibold text-gray-700 mb-2">Fuel Bill (₹{trip.fuel_amount || 0})</p>
+                  <p className="text-xs font-semibold text-gray-700 mb-2">
+                    Fuel ({trip.fuel_type || trip.ocr_data?.fuel_type || 'Petrol'}) Bill (₹{trip.fuel_amount || 0})
+                  </p>
                   {trip.fuel_bill_url ? (
                     <div>
                       <ImageViewer src={trip.fuel_bill_url} alt="Fuel Bill" className="h-28 w-full object-cover rounded-lg border border-gray-200" />

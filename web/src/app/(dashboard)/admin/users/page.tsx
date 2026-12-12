@@ -28,6 +28,7 @@ export default function UsersPage() {
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState('field_agent');
   const [newUserDept, setNewUserDept] = useState('Sales');
+  const [newUserVehicle, setNewUserVehicle] = useState('2 Wheeler');
 
   // ALL effects must be before any early return
   useEffect(() => {
@@ -83,6 +84,7 @@ export default function UsersPage() {
           employee_code: editingUser.employee_code,
           role: editingUser.role,
           department: editingUser.department,
+          vehicle_details: editingUser.vehicle_details || '2 Wheeler',
         })
       });
       if (!res.ok) throw new Error('Failed to update user');
@@ -113,7 +115,8 @@ export default function UsersPage() {
           employee_code: newUserCode,
           password: newUserPassword,
           role: newUserRole,
-          department: newUserDept
+          department: newUserDept,
+          vehicle_details: newUserVehicle,
         })
       });
       if (!res.ok) throw new Error('Failed to create user');
@@ -169,13 +172,14 @@ export default function UsersPage() {
                 <th className="px-6 py-4">Employee</th>
                 <th className="px-6 py-4">Contact</th>
                 <th className="px-6 py-4">Role / Dept</th>
+                <th className="px-6 py-4">Vehicle Type</th>
                 <th className="px-6 py-4">Status</th>
                 <th className="px-6 py-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {users.length === 0 ? (
-                <tr><td colSpan={5} className="text-center py-10 text-gray-500">No agents found.</td></tr>
+                <tr><td colSpan={6} className="text-center py-10 text-gray-500">No agents found.</td></tr>
               ) : users.map((u) => (
                 <tr key={u.id} className="hover:bg-gray-50/50">
                   <td className="px-6 py-4">
@@ -192,6 +196,15 @@ export default function UsersPage() {
                       {ROLE_LABELS[u.role as keyof typeof ROLE_LABELS] || u.role}
                     </Badge>
                     <div className="text-xs text-gray-500 mt-1">{u.department}</div>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
+                      String(u.vehicle_details || '').toLowerCase().includes('4')
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        : 'bg-sky-50 text-sky-700 border-sky-200'
+                    }`}>
+                      {u.vehicle_details || '2 Wheeler'}
+                    </span>
                   </td>
                   <td className="px-6 py-4">
                     <Badge variant={u.is_active ? 'approved' : 'draft'}>
@@ -276,6 +289,13 @@ export default function UsersPage() {
                   </select>
                 </div>
               </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">Default Vehicle Type</label>
+                <select value={newUserVehicle} onChange={e => setNewUserVehicle(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
+                  <option value="2 Wheeler">2 Wheeler</option>
+                  <option value="4 Wheeler">4 Wheeler</option>
+                </select>
+              </div>
               <div className="pt-4 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>Cancel</Button>
                 <Button type="submit" disabled={isLoading}>{isLoading ? 'Saving...' : 'Create Agent Account'}</Button>
@@ -329,6 +349,14 @@ export default function UsersPage() {
                     <option value="Executive">Executive</option>
                   </select>
                 </div>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">Vehicle Type</label>
+                <select value={editingUser.vehicle_details || '2 Wheeler'} onChange={e => setEditingUser({ ...editingUser, vehicle_details: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
+                  <option value="2 Wheeler">2 Wheeler</option>
+                  <option value="4 Wheeler">4 Wheeler</option>
+                  <option value="Own Bike">Own Bike</option>
+                </select>
               </div>
               <div className="pt-4 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setShowEditModal(false)}>Cancel</Button>

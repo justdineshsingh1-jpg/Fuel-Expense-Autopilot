@@ -139,12 +139,14 @@ export default function AccountsPage() {
       const isSettled = status === 'finance_settled';
 
       if (!map.has(groupKey)) {
+        const vType = t.vehicle_type || t.ocr_data?.vehicle_type || t.users?.vehicle_details || '2 Wheeler';
         map.set(groupKey, {
           id: groupKey,
           userId: userKey,
           employeeName: t.users?.full_name || `Executive ${userKey.substring(0, 4)}`,
           employeeCode: t.users?.employee_code || userKey.substring(0, 6).toUpperCase(),
           department: t.users?.department || 'Operations',
+          vehicleType: vType,
           month,
           tripIds: [t.id],
           tripsCount: 1,
@@ -157,6 +159,10 @@ export default function AccountsPage() {
         });
       } else {
         const item = map.get(groupKey);
+        const vType = t.vehicle_type || t.ocr_data?.vehicle_type || t.users?.vehicle_details;
+        if (vType && !item.vehicleType.includes(vType)) {
+          item.vehicleType = `${item.vehicleType} / ${vType}`;
+        }
         item.tripIds.push(t.id);
         item.tripsCount += 1;
         item.totalKm += dist;
@@ -290,6 +296,7 @@ export default function AccountsPage() {
       'Employee Code', 
       'Employee Name', 
       'Department', 
+      'Vehicle Type',
       'Trips Count', 
       'Odometer Distance (KM)', 
       'App GPS Distance (KM)', 
@@ -306,6 +313,7 @@ export default function AccountsPage() {
       r.employeeCode,
       `"${r.employeeName}"`,
       `"${r.department}"`,
+      `"${r.vehicleType}"`,
       r.tripsCount,
       r.totalKm,
       r.totalAppKm,
@@ -505,6 +513,7 @@ export default function AccountsPage() {
                 <th className="px-3 py-3 font-medium">Month</th>
                 <th className="px-3 py-3 font-medium">Employee / Code</th>
                 <th className="px-3 py-3 font-medium">Department</th>
+                <th className="px-3 py-3 font-medium">Vehicle Type</th>
                 <th className="px-2 py-3 font-medium text-center">Trips</th>
                 <th className="px-3 py-3 font-medium">Distance</th>
                 <th className="px-3 py-3 font-medium">Fuel Bill</th>
@@ -518,14 +527,14 @@ export default function AccountsPage() {
             <tbody className="divide-y divide-gray-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={12} className="py-12 text-center text-gray-500">
+                  <td colSpan={13} className="py-12 text-center text-gray-500">
                     <div className="animate-spin h-6 w-6 border-2 border-primary border-t-transparent rounded-full mx-auto mb-2"></div>
                     Calculating monthly employee conveyance rollups & vehicle mileages...
                   </td>
                 </tr>
               ) : filteredRollups.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-12 text-center text-gray-500">
+                  <td colSpan={13} className="py-12 text-center text-gray-500">
                     No approved claims pending finance settlement for this filter.
                   </td>
                 </tr>
@@ -547,6 +556,16 @@ export default function AccountsPage() {
                       <span className="text-xs text-gray-400 font-mono">{row.employeeCode}</span>
                     </td>
                     <td className="px-3 py-3 text-gray-600 text-xs">{row.department}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      <span className={cn(
+                        "text-[11px] font-bold px-2 py-0.5 rounded-full border",
+                        String(row.vehicleType).toLowerCase().includes('4')
+                          ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                          : "bg-sky-50 text-sky-700 border-sky-200"
+                      )}>
+                        {row.vehicleType}
+                      </span>
+                    </td>
                     <td className="px-2 py-3 text-center">
                       <span className="bg-slate-100 text-slate-800 text-xs px-2 py-0.5 rounded-full font-bold">
                         {row.tripsCount}

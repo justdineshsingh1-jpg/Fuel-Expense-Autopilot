@@ -20,6 +20,7 @@ class TripLog {
   final String miscRemarks;
   final String status; // 'Draft', 'Pending', 'Approved', 'Rejected', 'Flagged'
   final List<FraudFlag> flags;
+  final String? vehicleType;
 
   TripLog({
     this.id,
@@ -39,6 +40,7 @@ class TripLog {
     this.miscRemarks = '',
     required this.status,
     required this.flags,
+    this.vehicleType,
   });
 
   factory TripLog.fromJson(Map<String, dynamic> json) {
@@ -60,6 +62,7 @@ class TripLog {
       miscRemarks: json['miscRemarks'] as String? ?? '',
       status: json['status'] as String,
       flags: (json['flags'] as List<dynamic>?)?.map((e) => FraudFlag.fromJson(e as Map<String, dynamic>)).toList() ?? [],
+      vehicleType: json['vehicleType'] as String?,
     );
   }
 
@@ -82,6 +85,7 @@ class TripLog {
       'miscRemarks': miscRemarks,
       'status': status,
       'flags': flags.map((e) => e.toJson()).toList(),
+      'vehicleType': vehicleType,
     };
   }
 
@@ -103,6 +107,7 @@ class TripLog {
     String? miscRemarks,
     String? status,
     List<FraudFlag>? flags,
+    String? vehicleType,
   }) {
     return TripLog(
       id: id ?? this.id,
@@ -122,6 +127,7 @@ class TripLog {
       miscRemarks: miscRemarks ?? this.miscRemarks,
       status: status ?? this.status,
       flags: flags ?? this.flags,
+      vehicleType: vehicleType ?? this.vehicleType,
     );
   }
 }

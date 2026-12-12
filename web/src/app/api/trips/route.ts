@@ -52,6 +52,72 @@ function sanitize(data: Record<string, any>) {
   return clean;
 }
 
+function normalizeVehicleType(raw: any): string | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  const lower = s.toLowerCase();
+  if (!s) return null;
+  if (lower.includes('4') || lower.includes('car') || lower.includes('four')) return '4 Wheeler';
+  if (lower.includes('2') || lower.includes('two') || lower.includes('bike')) return '2 Wheeler';
+  return s;
+}
+
+function normalizeFuelType(raw: any): string | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  const lower = s.toLowerCase();
+  if (!s) return null;
+  if (lower.includes('diesel')) return 'Diesel';
+  if (lower.includes('petrol')) return 'Petrol';
+  return s;
+}
+
+function mergeTripOcrMetadata(existingOcr: any, body: Record<string, any>): Record<string, any> | undefined {
+  const base: Record<string, any> =
+    existingOcr && typeof existingOcr === 'object' && !Array.isArray(existingOcr)
+      ? { ...existingOcr }
+      : {};
+  const bodyOcr =
+    body.ocr_data && typeof body.ocr_data === 'object' && !Array.isArray(body.ocr_data)
+      ? body.ocr_data
+      : {};
+  const merged: Record<string, any> = { ...base, ...bodyOcr };
+  const vType = normalizeVehicleType(body.vehicle_type ?? bodyOcr.vehicle_type);
+  const fType = normalizeFuelType(body.fuel_type ?? bodyOcr.fuel_type);
+  if (vType) merged.vehicle_type = vType;
+  if (fType) merged.fuel_type = fType;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function enrichTripResponse(row: any) {
+  if (!row || typeof row !== 'object') return row;
+  const ocrVehicle = normalizeVehicleType(row.ocr_data?.vehicle_type);
+  const userVehicle = row.users?.vehicle_details || null;
+  const resolvedVehicle = ocrVehicle || normalizeVehicleType(userVehicle) || userVehicle || '2 Wheeler';
+  const resolvedFuel =
+    normalizeFuelType(row.ocr_data?.fuel_type) ||
+    (Number(row.fuel_amount) > 0 ? 'Petrol' : null);
+  return {
+    ...row,
+    vehicle_type: row.vehicle_type || resolvedVehicle,
+    fuel_type: row.fuel_type || resolvedFuel,
+  };
+}
+
+async function syncUserVehicleIfProvided(userId: string | undefined, rawVehicle: any) {
+  const normalized = normalizeVehicleType(rawVehicle);
+  if (!userId || !normalized) return;
+  try {
+    const targets = await getOrderedDbWriteTargets();
+    for (const target of targets) {
+      await target.client
+        .from('users')
+        .update({ vehicle_details: normalized })
+        .eq('id', userId);
+    }
+  } catch (_) {}
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -82,7 +148,7 @@ export async function GET(request: Request) {
       dbNodes.map(async (node) => {
         let query = node.client
           .from('trip_logs')
-          .select('*, users (full_name, employee_code, department)')
+          .select('*, users (full_name, employee_code, department, vehicle_details)')
           .order('created_at', { ascending: false });
 
         if (id) {
@@ -114,7 +180,8 @@ export async function GET(request: Request) {
     );
 
     merged.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-    return NextResponse.json(id ? (merged[0] || null) : merged);
+    const enriched = merged.map(enrichTripResponse);
+    return NextResponse.json(id ? (enriched[0] || null) : enriched);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -129,6 +196,12 @@ export async function POST(request: Request) {
     // 0A. UPDATE BILL / EXPENSE RE-UPLOAD
     // ----------------------------------------------------
     if (body.action === 'update_bill' && tripTargetId) {
+      const { data: existingRow } = await supabaseAdmin
+        .from('trip_logs')
+        .select('ocr_data')
+        .eq('id', tripTargetId)
+        .maybeSingle();
+
       const updateData: Record<string, any> = {
         updated_at: new Date().toISOString()
       };
@@ -138,6 +211,8 @@ export async function POST(request: Request) {
       if (body.misc_amount !== undefined) updateData.misc_amount = body.misc_amount;
       if (body.misc_bill_url !== undefined) updateData.misc_bill_url = body.misc_bill_url;
       if (body.misc_particulars !== undefined) updateData.misc_particulars = body.misc_particulars;
+      const mergedOcr = mergeTripOcrMetadata(existingRow?.ocr_data, body);
+      if (mergedOcr) updateData.ocr_data = mergedOcr;
 
       const { data, error } = await supabaseAdmin
         .from('trip_logs')
@@ -145,7 +220,7 @@ export async function POST(request: Request) {
         .eq('id', tripTargetId)
         .select();
       if (error) throw error;
-      return NextResponse.json(data?.[0] || { success: true });
+      return NextResponse.json(data?.[0] ? enrichTripResponse(data[0]) : { success: true });
     }
     
     // ----------------------------------------------------
@@ -222,6 +297,12 @@ export async function POST(request: Request) {
         }
 
         if (targetId) {
+          const { data: existingRow } = await supabaseAdmin
+            .from('trip_logs')
+            .select('ocr_data')
+            .eq('id', targetId)
+            .maybeSingle();
+
           const updateExpenseData: Record<string, any> = {
             updated_at: new Date().toISOString()
           };
@@ -231,6 +312,8 @@ export async function POST(request: Request) {
           if (body.misc_amount !== undefined) updateExpenseData.misc_amount = body.misc_amount;
           if (body.misc_particulars !== undefined) updateExpenseData.misc_particulars = body.misc_particulars;
           if (body.misc_bill_url !== undefined && body.misc_bill_url !== null) updateExpenseData.misc_bill_url = body.misc_bill_url;
+          const mergedOcr = mergeTripOcrMetadata(existingRow?.ocr_data, body);
+          if (mergedOcr) updateExpenseData.ocr_data = mergedOcr;
 
           const { data, error } = await supabaseAdmin
             .from('trip_logs')
@@ -238,7 +321,7 @@ export async function POST(request: Request) {
             .eq('id', targetId)
             .select();
           if (error) throw error;
-          return NextResponse.json(data[0]);
+          return NextResponse.json(enrichTripResponse(data[0]));
         }
 
         // Return gracefully without altering active trips
@@ -318,8 +401,10 @@ export async function POST(request: Request) {
       }
 
       // Satisfy NOT NULL constraints on start check-in
+      const startMergedOcr = mergeTripOcrMetadata(undefined, body);
       const startData: Record<string, any> = {
         ...body,
+        ...(startMergedOcr ? { ocr_data: startMergedOcr } : {}),
         log_date: body.log_date || new Date().toISOString().split('T')[0],
         end_reading: body.start_reading,
         end_odometer_image_url: body.start_odometer_image_url,
@@ -328,6 +413,7 @@ export async function POST(request: Request) {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
+      await syncUserVehicleIfProvided(body.user_id, body.vehicle_type);
       
       const writeTargets = await getOrderedDbWriteTargets();
       let insertedRow: any = null;
@@ -355,7 +441,7 @@ export async function POST(request: Request) {
           timestamp: body.start_capture_timestamp || new Date().toISOString(),
         });
       }
-      return NextResponse.json(insertedRow);
+      return NextResponse.json(enrichTripResponse(insertedRow));
       
     // ----------------------------------------------------
     // 2. CHECK-OUT LOGIC (END SHIFT)
@@ -544,6 +630,7 @@ export async function POST(request: Request) {
         ? claimedDistance 
         : (osrmDistanceKm > 0 ? osrmDistanceKm : 0);
 
+      const endMergedOcr = mergeTripOcrMetadata(existingTrip?.ocr_data, body);
       const updateData: Record<string, any> = {
         end_reading: endReading,
         end_odometer_image_url: body.end_odometer_image_url || existingTrip?.end_odometer_image_url,
@@ -560,10 +647,12 @@ export async function POST(request: Request) {
         variance_percent: variancePercent,
         fraud_flags: fraudFlags,
         has_anomalies: fraudFlags.length > 0,
+        ...(endMergedOcr ? { ocr_data: endMergedOcr } : {}),
         approval_status: 'pending',
         submitted_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
+      await syncUserVehicleIfProvided(body.user_id, body.vehicle_type ?? endMergedOcr?.vehicle_type);
 
       // Preserve existing expenses or update if provided
       if (body.fuel_amount !== undefined && body.fuel_amount > 0) updateData.fuel_amount = body.fuel_amount;
@@ -583,7 +672,7 @@ export async function POST(request: Request) {
             .eq('id', existingTrip.id)
             .select();
           if (!error && data && data.length > 0) {
-            return NextResponse.json(data[0]);
+            return NextResponse.json(enrichTripResponse(data[0]));
           }
         }
         const { data, error } = await supabaseAdmin
@@ -592,7 +681,7 @@ export async function POST(request: Request) {
           .eq('id', existingTrip.id)
           .select();
         if (error) throw error;
-        return NextResponse.json(data[0]);
+        return NextResponse.json(enrichTripResponse(data[0]));
       } else {
         updateData.user_id = body.user_id;
         updateData.log_date = new Date().toISOString().split('T')[0];
@@ -615,7 +704,7 @@ export async function POST(request: Request) {
           lastErr = error;
         }
         if (!inserted && lastErr) throw lastErr;
-        return NextResponse.json(inserted);
+        return NextResponse.json(enrichTripResponse(inserted));
       }
     }
     

@@ -34,6 +34,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   final List<String> _expenseTypes = [
     'Fuel / Petrol',
+    'Fuel / Diesel',
     'Bike Servicing',
     'Spare Parts',
     'Toll / Parking',
@@ -149,6 +150,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showStartShiftModal(BuildContext context) {
     String? capturedImageUrl;
     bool isStarting = false;
+    String selectedVehicleType = Provider.of<TripProvider>(context, listen: false).vehicleType;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -175,6 +177,68 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       children: [
                         const Text('Start Shift', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
                         IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Vehicle Type *', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        for (final option in [
+                          {'label': '2 Wheeler', 'icon': Icons.two_wheeler},
+                          {'label': '4 Wheeler', 'icon': Icons.directions_car},
+                        ])
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: option['label'] == '2 Wheeler' ? 8 : 0, left: option['label'] == '4 Wheeler' ? 8 : 0),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: isStarting
+                                    ? null
+                                    : () => modalSetState(() {
+                                          selectedVehicleType = option['label'] as String;
+                                        }),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: selectedVehicleType == option['label']
+                                        ? const Color(0xFF1D5BB5).withOpacity(0.1)
+                                        : Colors.grey.shade50,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: selectedVehicleType == option['label']
+                                          ? const Color(0xFF1D5BB5)
+                                          : Colors.grey.shade300,
+                                      width: selectedVehicleType == option['label'] ? 2 : 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        option['icon'] as IconData,
+                                        size: 20,
+                                        color: selectedVehicleType == option['label']
+                                            ? const Color(0xFF1D5BB5)
+                                            : Colors.grey.shade600,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        option['label'] as String,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                          color: selectedVehicleType == option['label']
+                                              ? const Color(0xFF1D5BB5)
+                                              : Colors.grey.shade700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -314,7 +378,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               Navigator.pop(ctx);
                             }
                             messenger.showSnackBar(const SnackBar(content: Text('Starting shift...')));
-                            final ok = await tripProv.startTrip(reading, img);
+                            final ok = await tripProv.startTrip(reading, img, vehicleType: selectedVehicleType);
                             messenger.showSnackBar(SnackBar(
                               content: Text(ok ? 'Shift started successfully!' : 'Shift active in offline mode.'),
                               backgroundColor: ok ? Colors.green : Colors.orange,
@@ -1231,10 +1295,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               Text("Live Shift Activity", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                             ],
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(6)),
-                            child: const Text('TRACKING', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green)),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.indigo.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.indigo.shade200),
+                                ),
+                                child: Text(
+                                  tripProvider.vehicleType,
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.indigo.shade800),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(6)),
+                                child: const Text('TRACKING', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green)),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -1306,7 +1387,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      const Text('Fuel / Petrol Bill', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                      Text('Fuel / ${tripProvider.fuelType} Bill', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                                       Text('₹${tripProvider.fuelAmount.toStringAsFixed(0)}', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 14)),
                                     ],
                                   ),
@@ -1316,7 +1397,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     _showAddExpenseModal(
                                       context,
                                       isEditing: true,
-                                      initialType: 'Fuel / Petrol',
+                                      initialType: tripProvider.fuelType == 'Diesel' ? 'Fuel / Diesel' : 'Fuel / Petrol',
                                       initialAmount: tripProvider.fuelAmount,
                                       initialRemarks: '',
                                       initialImageUrl: tripProvider.fuelBillUrl,

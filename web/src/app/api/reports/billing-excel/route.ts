@@ -49,7 +49,7 @@ async function fetchAllTripsInRange(
         let query = node.client
           .from('trip_logs')
           .select(
-            'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, fuel_liters, fuel_bill_url, misc_amount, misc_particulars, misc_bill_url, approval_status, start_lat, start_lng, end_lat, end_lng, users (full_name, employee_code, department, vehicle_details)'
+            'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, fuel_liters, fuel_bill_url, misc_amount, misc_particulars, misc_bill_url, ocr_data, approval_status, start_lat, start_lng, end_lat, end_lng, users (full_name, employee_code, department, vehicle_details)'
           )
           .gte('log_date', fromDate)
           .lte('log_date', toDate)

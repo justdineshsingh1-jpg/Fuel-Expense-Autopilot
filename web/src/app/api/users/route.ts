@@ -22,7 +22,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { full_name, email, employee_code, role, department, password } = body;
+    const { full_name, email, employee_code, role, department, password, vehicle_details } = body;
 
     const salt = await bcrypt.genSalt(10);
     const password_hash = await bcrypt.hash(password, salt);
@@ -36,6 +36,7 @@ export async function POST(request: Request) {
           employee_code,
           role,
           department,
+          ...(vehicle_details ? { vehicle_details } : {}),
           password_hash,
           is_active: true
         }
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
 export async function PUT(request: Request) {
   try {
     const body = await request.json();
-    const { id, full_name, email, employee_code, role, department } = body;
+    const { id, full_name, email, employee_code, role, department, vehicle_details } = body;
 
     if (!id) {
       return NextResponse.json({ error: 'Missing user ID' }, { status: 400 });
@@ -66,7 +67,8 @@ export async function PUT(request: Request) {
         email,
         employee_code,
         role,
-        department
+        department,
+        ...(vehicle_details !== undefined ? { vehicle_details } : {}),
       })
       .eq('id', id)
       .select();

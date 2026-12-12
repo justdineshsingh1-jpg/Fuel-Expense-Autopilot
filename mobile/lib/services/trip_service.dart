@@ -121,6 +121,9 @@ class TripService {
     final endR = double.tryParse(payload['end_reading']?.toString() ?? '') ?? startR;
     final dist = (endR > startR) ? (endR - startR) : 0.0;
 
+    final fallbackFuelType = (payload['fuel_type'] ?? payload['ocr_data']?['fuel_type'] ?? 'Petrol').toString();
+    final fallbackVehicleType = (payload['vehicle_type'] ?? payload['ocr_data']?['vehicle_type'])?.toString();
+
     return TripLog(
       id: payload['trip_id']?.toString() ?? ('offline_${DateTime.now().millisecondsSinceEpoch}'),
       employeeId: payload['user_id']?.toString() ?? '',
@@ -135,7 +138,7 @@ class TripService {
           ? FuelBill(
               amount: double.tryParse(payload['fuel_amount']?.toString() ?? '') ?? 0.0,
               imageUrl: payload['fuel_bill_url'].toString(),
-              fuelType: 'Petrol',
+              fuelType: fallbackFuelType,
               remarks: '',
             )
           : null,
@@ -144,24 +147,30 @@ class TripService {
       miscRemarks: payload['misc_particulars']?.toString() ?? '',
       status: payload['approval_status']?.toString() ?? 'pending',
       flags: [],
+      vehicleType: fallbackVehicleType,
     );
   }
 
   TripLog _parseTripLog(dynamic raw) {
     final Map<String, dynamic> t = (raw is Map) ? Map<String, dynamic>.from(raw) : {};
 
+    final ocrMap = t['ocr_data'] is Map ? Map<String, dynamic>.from(t['ocr_data'] as Map) : null;
+    final parsedFuelType = (t['fuel_type'] ?? ocrMap?['fuel_type'] ?? 'Petrol').toString();
+    final userObj = t['users'] is Map ? Map<String, dynamic>.from(t['users'] as Map) : null;
+    final parsedVehicleType = (t['vehicle_type'] ?? ocrMap?['vehicle_type'] ?? userObj?['vehicle_details'])?.toString();
+
     FuelBill? parsedFuelBill;
     final fuelAmt = double.tryParse(t['fuel_amount']?.toString() ?? '') ?? 0.0;
     final fuelUrl = t['fuel_bill_url']?.toString();
     if ((fuelUrl != null && fuelUrl.isNotEmpty) || fuelAmt > 0) {
       double? ocrAmt;
-      if (t['ocr_data'] != null && t['ocr_data'] is Map && t['ocr_data']['detected_amount'] != null) {
-        ocrAmt = double.tryParse(t['ocr_data']['detected_amount'].toString());
+      if (ocrMap != null && ocrMap['detected_amount'] != null) {
+        ocrAmt = double.tryParse(ocrMap['detected_amount'].toString());
       }
       parsedFuelBill = FuelBill(
         amount: fuelAmt,
         imageUrl: fuelUrl ?? '',
-        fuelType: 'Petrol',
+        fuelType: parsedFuelType,
         remarks: '',
         ocrAmount: ocrAmt,
       );
@@ -200,6 +209,7 @@ class TripService {
       miscRemarks: miscRemarks,
       status: t['approval_status']?.toString() ?? 'pending',
       flags: [],
+      vehicleType: parsedVehicleType,
     );
   }
 

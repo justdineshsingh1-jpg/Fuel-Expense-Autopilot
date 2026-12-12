@@ -20,7 +20,7 @@ class FuelBill {
       amount: (json['amount'] as num).toDouble(),
       imageUrl: json['imageUrl'] as String,
       ocrAmount: json['ocrAmount'] != null ? (json['ocrAmount'] as num).toDouble() : null,
-      fuelType: json['fuelType'] as String,
+      fuelType: json['fuelType'] as String? ?? 'Petrol',
       pumpName: json['pumpName'] as String?,
       remarks: json['remarks'] as String? ?? '',
     );
