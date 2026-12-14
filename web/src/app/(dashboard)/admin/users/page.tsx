@@ -29,6 +29,13 @@ export default function UsersPage() {
   const [newUserRole, setNewUserRole] = useState('field_agent');
   const [newUserDept, setNewUserDept] = useState('Sales');
   const [newUserVehicle, setNewUserVehicle] = useState('2 Wheeler');
+  const [newUserReportingTo, setNewUserReportingTo] = useState('');
+  const [assignedExecIds, setAssignedExecIds] = useState<string[]>([]);
+
+  const managerUsers = users.filter((u) =>
+    ['team_leader', 'manager', 'managing_director', 'developer'].includes(u.role)
+  );
+  const userById = new Map<string, any>(users.map((u) => [u.id, u]));
 
   // ALL effects must be before any early return
   useEffect(() => {
@@ -65,6 +72,7 @@ export default function UsersPage() {
 
   const openEditModal = (u: any) => {
     setEditingUser({ ...u });
+    setAssignedExecIds(users.filter((x) => x.reporting_to === u.id).map((x) => x.id));
     setShowEditModal(true);
   };
 
@@ -85,6 +93,10 @@ export default function UsersPage() {
           role: editingUser.role,
           department: editingUser.department,
           vehicle_details: editingUser.vehicle_details || '2 Wheeler',
+          reporting_to: editingUser.reporting_to || null,
+          ...(editingUser.role === 'team_leader' || editingUser.role === 'manager'
+            ? { assigned_executive_ids: assignedExecIds }
+            : {}),
         })
       });
       if (!res.ok) throw new Error('Failed to update user');
@@ -117,6 +129,7 @@ export default function UsersPage() {
           role: newUserRole,
           department: newUserDept,
           vehicle_details: newUserVehicle,
+          reporting_to: newUserReportingTo || null,
         })
       });
       if (!res.ok) throw new Error('Failed to create user');
@@ -124,7 +137,7 @@ export default function UsersPage() {
       toast.dismiss();
       toast.success('Agent created successfully!');
       setShowAddModal(false);
-      setNewUserName(''); setNewUserEmail(''); setNewUserCode(''); setNewUserPassword('');
+      setNewUserName(''); setNewUserEmail(''); setNewUserCode(''); setNewUserPassword(''); setNewUserReportingTo('');
     } catch (err) {
       toast.dismiss();
       toast.error('Error creating user');
@@ -172,6 +185,7 @@ export default function UsersPage() {
                 <th className="px-6 py-4">Employee</th>
                 <th className="px-6 py-4">Contact</th>
                 <th className="px-6 py-4">Role / Dept</th>
+                <th className="px-6 py-4">Reports To / Team</th>
                 <th className="px-6 py-4">Vehicle Type</th>
                 <th className="px-6 py-4">Status</th>
                 <th className="px-6 py-4 text-right">Actions</th>
@@ -179,7 +193,7 @@ export default function UsersPage() {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {users.length === 0 ? (
-                <tr><td colSpan={6} className="text-center py-10 text-gray-500">No agents found.</td></tr>
+                <tr><td colSpan={7} className="text-center py-10 text-gray-500">No agents found.</td></tr>
               ) : users.map((u) => (
                 <tr key={u.id} className="hover:bg-gray-50/50">
                   <td className="px-6 py-4">
@@ -196,6 +210,19 @@ export default function UsersPage() {
                       {ROLE_LABELS[u.role as keyof typeof ROLE_LABELS] || u.role}
                     </Badge>
                     <div className="text-xs text-gray-500 mt-1">{u.department}</div>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    {u.reporting_to && userById.get(u.reporting_to) ? (
+                      <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                        Reports to: {userById.get(u.reporting_to).full_name}
+                      </span>
+                    ) : u.role === 'team_leader' || u.role === 'manager' ? (
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                        Team: {users.filter((x) => x.reporting_to === u.id).length} Executives
+                      </span>
+                    ) : (
+                      <span className="text-xs text-gray-400">Direct Admin</span>
+                    )}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
@@ -289,12 +316,25 @@ export default function UsersPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-1">Default Vehicle Type</label>
-                <select value={newUserVehicle} onChange={e => setNewUserVehicle(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
-                  <option value="2 Wheeler">2 Wheeler</option>
-                  <option value="4 Wheeler">4 Wheeler</option>
-                </select>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Default Vehicle Type</label>
+                  <select value={newUserVehicle} onChange={e => setNewUserVehicle(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
+                    <option value="2 Wheeler">2 Wheeler</option>
+                    <option value="4 Wheeler">4 Wheeler</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Reporting To (Team Leader)</label>
+                  <select value={newUserReportingTo} onChange={e => setNewUserReportingTo(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
+                    <option value="">Direct Admin / None</option>
+                    {managerUsers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.full_name} ({m.role.replace('_', ' ')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
               <div className="pt-4 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>Cancel</Button>
@@ -350,14 +390,59 @@ export default function UsersPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-1">Vehicle Type</label>
-                <select value={editingUser.vehicle_details || '2 Wheeler'} onChange={e => setEditingUser({ ...editingUser, vehicle_details: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
-                  <option value="2 Wheeler">2 Wheeler</option>
-                  <option value="4 Wheeler">4 Wheeler</option>
-                  <option value="Own Bike">Own Bike</option>
-                </select>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Vehicle Type</label>
+                  <select value={editingUser.vehicle_details || '2 Wheeler'} onChange={e => setEditingUser({ ...editingUser, vehicle_details: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
+                    <option value="2 Wheeler">2 Wheeler</option>
+                    <option value="4 Wheeler">4 Wheeler</option>
+                    <option value="Own Bike">Own Bike</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">Reporting To (Team Leader)</label>
+                  <select value={editingUser.reporting_to || ''} onChange={e => setEditingUser({ ...editingUser, reporting_to: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
+                    <option value="">Direct Admin / None</option>
+                    {managerUsers
+                      .filter((m) => m.id !== editingUser.id)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name} ({m.role.replace('_', ' ')})
+                        </option>
+                      ))}
+                  </select>
+                </div>
               </div>
+              {(editingUser.role === 'team_leader' || editingUser.role === 'manager') && (
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">
+                    Assigned Executives (Visible in {editingUser.full_name}&apos;s Portal)
+                  </label>
+                  <div className="max-h-36 overflow-y-auto border rounded-lg p-2.5 space-y-1.5 bg-slate-50">
+                    {users
+                      .filter((x) => x.id !== editingUser.id && x.is_active !== false)
+                      .map((candidate) => {
+                        const checked = assignedExecIds.includes(candidate.id);
+                        return (
+                          <label key={candidate.id} className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer hover:bg-white px-2 py-1 rounded">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAssignedExecIds((prev) =>
+                                  checked ? prev.filter((id) => id !== candidate.id) : [...prev, candidate.id]
+                                )
+                              }
+                              className="rounded border-gray-300 text-primary focus:ring-primary"
+                            />
+                            <span className="font-semibold">{candidate.full_name}</span>
+                            <span className="text-gray-400">({candidate.employee_code} • {candidate.role.replace('_', ' ')})</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
               <div className="pt-4 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setShowEditModal(false)}>Cancel</Button>
                 <Button type="submit" disabled={isLoading}>{isLoading ? 'Saving...' : 'Update Agent'}</Button>

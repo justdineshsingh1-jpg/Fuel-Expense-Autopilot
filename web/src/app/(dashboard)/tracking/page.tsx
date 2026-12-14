@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { Card } from '@/components/ui/Card';
@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { cn, formatCurrency } from '@/lib/utils';
+import { useAuthStore } from '@/lib/store';
 import type { LiveMapAgent } from '@/components/ui/LiveTrackingMap';
 
 const LiveTrackingMap = dynamic(() => import('@/components/ui/LiveTrackingMap'), {
@@ -41,6 +42,7 @@ interface AgentDropdownOption {
   full_name: string;
   employee_code: string;
   role: string;
+  reporting_to?: string | null;
   is_active?: boolean;
 }
 
@@ -49,9 +51,12 @@ function getTodayIstIso(): string {
 }
 
 export default function AgentLocationDashboardPage() {
+  const { user } = useAuthStore();
   const todayIso = getTodayIstIso();
 
   const [agentOptions, setAgentOptions] = useState<AgentDropdownOption[]>([]);
+  const [teamLeaders, setTeamLeaders] = useState<AgentDropdownOption[]>([]);
+  const [selectedTeamLeaderFilter, setSelectedTeamLeaderFilter] = useState<string>('ALL');
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('ALL');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
@@ -63,9 +68,23 @@ export default function AgentLocationDashboardPage() {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
 
   const isTodaySelected = selectedDate === todayIso;
+  const isTeamLeaderViewer = user?.role === 'team_leader';
+  const abortRef = useRef<AbortController | null>(null);
+
+  const visibleAgentOptions = useMemo(() => {
+    if (isTeamLeaderViewer || selectedTeamLeaderFilter === 'ALL') return agentOptions;
+    return agentOptions.filter(
+      (u) => u.id === selectedTeamLeaderFilter || u.reporting_to === selectedTeamLeaderFilter
+    );
+  }, [agentOptions, isTeamLeaderViewer, selectedTeamLeaderFilter]);
 
   useEffect(() => {
-    fetch('/api/users')
+    if (!user?.id) return;
+    const qs = new URLSearchParams({
+      viewerId: user.id,
+      viewerRole: user.role,
+    });
+    fetch(`/api/users?${qs.toString()}`)
       .then((r) => r.json())
       .then((list) => {
         if (Array.isArray(list)) {
@@ -78,20 +97,34 @@ export default function AgentLocationDashboardPage() {
               return (a.full_name || '').localeCompare(b.full_name || '');
             });
           setAgentOptions(activeUsers);
+          setTeamLeaders(activeUsers.filter((u) => u.role === 'team_leader' || u.role === 'manager'));
         }
       })
       .catch(() => {});
-  }, []);
+  }, [user?.id, user?.role]);
 
   const fetchTrackingData = useCallback(
     async (silent = false) => {
+      if (!user?.id) return;
       if (!silent) setLoading(true);
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       try {
+
         const qs = new URLSearchParams({
           date: selectedDate,
           userId: selectedUserFilter,
+          viewerId: user.id,
+          viewerRole: user.role,
         });
-        const res = await fetch(`/api/live-tracking?${qs.toString()}`, { cache: 'no-store' });
+        if (!isTeamLeaderViewer && selectedTeamLeaderFilter !== 'ALL') {
+          qs.set('teamLeaderId', selectedTeamLeaderFilter);
+        }
+        const res = await fetch(`/api/live-tracking?${qs.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
         if (!res.ok) throw new Error('Failed to load agent location data');
         const data = await res.json();
         const list: LiveMapAgent[] = Array.isArray(data.agents) ? data.agents : [];
@@ -116,12 +149,13 @@ export default function AgentLocationDashboardPage() {
           });
         }
       } catch (e: any) {
+        if (e?.name === 'AbortError') return;
         if (!silent) toast.error(e.message || 'Location fetch failed');
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && abortRef.current === controller) setLoading(false);
       }
     },
-    [selectedDate, selectedUserFilter]
+    [selectedDate, selectedUserFilter, selectedTeamLeaderFilter, isTeamLeaderViewer, user?.id, user?.role]
   );
 
   useEffect(() => {
@@ -179,17 +213,44 @@ export default function AgentLocationDashboardPage() {
             <MapPin className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-gray-900 leading-tight">
+            <h1 className="text-xl font-bold text-gray-900 leading-tight flex items-center gap-2">
               Agent Live Location &amp; Route Map
+              {isTeamLeaderViewer && (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                  Team Scope
+                </span>
+              )}
             </h1>
             <p className="text-xs text-gray-500">
-              Select an Agent Name &amp; Date to inspect live GPS movement or existing trip map.
+              {isTeamLeaderViewer
+                ? 'Viewing only executives assigned to your team.'
+                : 'Select an Agent Name & Date to inspect live GPS movement or replay route.'}
             </p>
           </div>
         </div>
 
-        {/* User Name + Date + Live Controls */}
+        {/* Team Leader Filter (Admins only) + User Name + Date + Live Controls */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {!isTeamLeaderViewer && teamLeaders.length > 0 && (
+            <div className="flex items-center gap-1.5 bg-amber-50/70 border border-amber-200 rounded-lg px-2.5 h-10">
+              <select
+                value={selectedTeamLeaderFilter}
+                onChange={(e) => {
+                  setSelectedTeamLeaderFilter(e.target.value);
+                  setSelectedUserFilter('ALL');
+                }}
+                className="bg-transparent text-xs font-semibold text-amber-900 focus:outline-none pr-1 max-w-[180px]"
+              >
+                <option value="ALL">All Teams</option>
+                {teamLeaders.map((tl) => (
+                  <option key={tl.id} value={tl.id}>
+                    Team: {tl.full_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2.5 h-10">
             <UserCheck className="h-4 w-4 text-blue-600 shrink-0" />
             <select
@@ -197,8 +258,10 @@ export default function AgentLocationDashboardPage() {
               onChange={(e) => setSelectedUserFilter(e.target.value)}
               className="bg-transparent text-sm font-semibold text-gray-800 focus:outline-none pr-2 max-w-[230px]"
             >
-              <option value="ALL">All Logged-In Agents (Live Overview)</option>
-              {agentOptions.map((u) => (
+              <option value="ALL">
+                {isTeamLeaderViewer ? 'All My Team Executives' : 'All Logged-In Agents (Live Overview)'}
+              </option>
+              {visibleAgentOptions.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.full_name} {u.employee_code ? `(${u.employee_code})` : ''}{u.role && u.role !== 'field_agent' ? ` — ${u.role.replace('_', ' ')}` : ''}
                 </option>

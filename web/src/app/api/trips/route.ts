@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
 import { getAllConfiguredDbNodes, getOrderedDbWriteTargets } from '@/lib/failoverManager';
 import { upsertLivePosition } from '@/lib/livePositionStore';
+import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -124,6 +125,13 @@ export async function GET(request: Request) {
     const id = searchParams.get('id');
     const userId = searchParams.get('user_id');
     const status = searchParams.get('status');
+    const viewerId = searchParams.get('viewerId');
+    const viewerRole = searchParams.get('viewerRole');
+
+    const allowedUserIds = await getAllowedUserIdsForViewer(viewerId, viewerRole);
+    if (allowedUserIds !== null && allowedUserIds.length === 0) {
+      return NextResponse.json(id ? null : []);
+    }
 
     // Auto-expire stale active shifts older than 16 hours so they don't block user on subsequent days
     if (userId) {
@@ -156,6 +164,9 @@ export async function GET(request: Request) {
         }
         if (userId) {
           query = query.eq('user_id', userId);
+        }
+        if (allowedUserIds !== null && allowedUserIds.length > 0) {
+          query = query.in('user_id', allowedUserIds);
         }
         if (status && status !== 'all') {
           if (status.includes(',')) {

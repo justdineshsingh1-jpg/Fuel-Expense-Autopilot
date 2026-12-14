@@ -878,7 +878,10 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (user && user.role !== 'field_agent') {
-      fetch('/api/trips', { cache: 'no-store' })
+      const qs = new URLSearchParams();
+      if (user.id) qs.set('viewerId', user.id);
+      if (user.role) qs.set('viewerRole', user.role);
+      fetch(`/api/trips?${qs.toString()}`, { cache: 'no-store' })
         .then(r => r.json())
         .then(data => { if (Array.isArray(data)) setAdminTrips(data); })
         .catch(console.error);

@@ -27,19 +27,25 @@ export default function ExecutiveSummaryPage() {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (user?.id) fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.role]);
 
   const fetchData = async () => {
     setIsLoading(true);
-    
-    // Fetch pending trips
-    const { data: trips, error } = await supabase
-      .from('trip_logs')
-      .select('*, profiles(full_name)')
-      .eq('approval_status', 'pending');
-      
-    if (error || !trips) {
+
+    const qs = new URLSearchParams({ status: 'pending' });
+    if (user?.id) qs.set('viewerId', user.id);
+    if (user?.role) qs.set('viewerRole', user.role);
+    let trips: any[] = [];
+    try {
+      const res = await fetch(`/api/trips?${qs.toString()}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (Array.isArray(data)) trips = data;
+    } catch (_) {}
+
+    if (!trips || trips.length === 0) {
+      setData({ totalPending: 0, totalValue: 0, cleanClaims: 0, flaggedClaims: 0, savings: 0, agentStats: [] });
       setIsLoading(false);
       return;
     }
@@ -65,7 +71,7 @@ export default function ExecutiveSummaryPage() {
       }
 
       const agentId = t.user_id;
-      const agentName = t.profiles?.full_name || 'Unknown Agent';
+      const agentName = t.users?.full_name || t.profiles?.full_name || 'Unknown Agent';
       
       if (!agentMap[agentId]) {
         agentMap[agentId] = { name: agentName, totalClaims: 0, clean: 0, flagged: 0, totalAmount: 0 };

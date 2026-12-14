@@ -2,8 +2,16 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionsMap } from '@/lib/livePositionStore';
 import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
+import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
+
+const globalGeoStore = globalThis as unknown as {
+  __liveMapGeoCache?: Record<string, string>;
+};
+if (!globalGeoStore.__liveMapGeoCache) {
+  globalGeoStore.__liveMapGeoCache = {};
+}
 
 export interface LiveAgentStatusRecord {
   userId: string;
@@ -66,14 +74,28 @@ export async function GET(request: Request) {
     const todayIso = getTodayIstIso();
     const targetDate = searchParams.get('date') || todayIso;
     const targetUserId = searchParams.get('userId') || '';
+    const viewerId = searchParams.get('viewerId');
+    const viewerRole = searchParams.get('viewerRole');
+    const teamLeaderId = searchParams.get('teamLeaderId');
     const isToday = targetDate === todayIso;
     const includeRoutes = searchParams.get('includeRoutes') !== '0';
+
+    const allowedViewerIds = await getAllowedUserIdsForViewer(viewerId, viewerRole);
+    const allowedViewerSet = allowedViewerIds ? new Set(allowedViewerIds) : null;
+    if (allowedViewerSet && targetUserId && targetUserId !== 'ALL' && !allowedViewerSet.has(targetUserId)) {
+      return NextResponse.json({
+        serverTime: new Date().toISOString(),
+        targetDate,
+        isToday,
+        agents: [],
+      });
+    }
 
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
     let usersQuery = supabaseAdmin
       .from('users')
-      .select('id, full_name, employee_code, role, department, vehicle_details, is_active')
+      .select('id, full_name, employee_code, role, department, vehicle_details, reporting_to, is_active')
       .order('full_name', { ascending: true });
     if (targetUserId && targetUserId !== 'ALL') {
       usersQuery = usersQuery.eq('id', targetUserId);
@@ -140,8 +162,12 @@ export async function GET(request: Request) {
       }
     }
 
-    // Include ALL active users who are field_agents OR logged into app with a trip or live GPS ping
+    // Apply role & Team Leader scope + include active app-logged-in users
     const users = rawUsers.filter((u: any) => {
+      if (allowedViewerSet && !allowedViewerSet.has(u.id)) return false;
+      if (teamLeaderId && teamLeaderId !== 'ALL') {
+        if (u.id !== teamLeaderId && u.reporting_to !== teamLeaderId) return false;
+      }
       if (targetUserId && targetUserId !== 'ALL') return true;
       if (u.is_active === false) return false;
       if (u.role === 'field_agent') return true;
@@ -150,11 +176,12 @@ export async function GET(request: Request) {
       return false;
     });
 
-    // Fetch route map_history in parallel for matching trips (with userId_date fallback)
+    // Fetch route map_history in parallel for users with an actual trip (capped to 40 users)
     const activeWaypointsByUser = new Map<string, any[]>();
     if (includeRoutes) {
+      const usersWithTrips = users.filter((u: any) => activeTripByUser.has(u.id) || latestTripByUser.has(u.id));
       await Promise.allSettled(
-        users.slice(0, 30).map(async (u: any) => {
+        usersWithTrips.slice(0, 40).map(async (u: any) => {
           const t = activeTripByUser.get(u.id) || latestTripByUser.get(u.id);
           if (t?.id) {
             const { data } = await supabaseAdmin.storage
@@ -181,7 +208,12 @@ export async function GET(request: Request) {
       );
     }
 
-    const coordCache: Record<string, string> = {};
+    const coordCache = globalGeoStore.__liveMapGeoCache!;
+    if (Object.keys(coordCache).length > 1500) {
+      globalGeoStore.__liveMapGeoCache = {};
+    }
+    let liveGeocodeCalls = 0;
+    const MAX_LIVE_GEOCODES = targetUserId && targetUserId !== 'ALL' ? 6 : 3;
     const nowMs = Date.now();
 
     const agents: LiveAgentStatusRecord[] = await Promise.all(
@@ -297,7 +329,15 @@ export async function GET(request: Request) {
 
         let address = (liveSnap?.address || latestWp?.address || '').trim();
         if (!address && lat && lng) {
-          address = (await reverseGeocodeArea(lat, lng, coordCache)) || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+          const cacheKey = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+          if (coordCache[cacheKey]) {
+            address = coordCache[cacheKey];
+          } else if (liveGeocodeCalls < MAX_LIVE_GEOCODES) {
+            liveGeocodeCalls++;
+            address = (await reverseGeocodeArea(lat, lng, coordCache)) || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+          } else {
+            address = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+          }
         } else if (!address) {
           address = isToday ? 'No GPS signal recorded today' : `No shift recorded on ${targetDate}`;
         }

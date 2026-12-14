@@ -51,7 +51,8 @@ export async function POST(request: Request) {
         full_name: user.full_name,
         employee_code: user.employee_code,
         role: user.role,
-        department: user.department
+        department: user.department,
+        reporting_to: user.reporting_to || null
       }
     });
 

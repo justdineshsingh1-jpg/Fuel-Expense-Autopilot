@@ -29,6 +29,7 @@ export const loginWithBackend = async (email: string, password: string):Promise<
       employeeCode: data.user.employee_code,
       role: data.user.role as Role,
       department: data.user.department || 'Operations',
+      reportingTo: data.user.reporting_to || undefined,
     };
   } catch (err) {
     console.error("Login Error:", err);

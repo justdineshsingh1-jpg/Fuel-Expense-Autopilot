@@ -1,9 +1,20 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
+import { Play, Pause, Square, Zap, Layers, Map as MapIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+export interface LiveMapWaypoint {
+  lat: number;
+  lng: number;
+  timestamp?: string;
+  mode?: string;
+  address?: string;
+  speed?: number;
+}
 
 export interface LiveMapAgent {
   userId: string;
@@ -31,7 +42,22 @@ export interface LiveMapAgent {
   startTime: string | null;
   lastUpdatedAt: string | null;
   minutesSinceSignal: number | null;
-  waypoints: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string }>;
+  waypoints: LiveMapWaypoint[];
+}
+
+const SPEED_OPTIONS = [1, 2, 5, 10] as const;
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
 function getStatusColor(status: LiveMapAgent['status']): { bg: string; ring: string } {
@@ -57,28 +83,59 @@ function createAgentMarkerIcon(agent: LiveMapAgent, isSelected: boolean): L.DivI
       ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
       : agent.employeeName.substring(0, 2).toUpperCase();
 
-  const size = isSelected ? 42 : 34;
-  const border = isSelected ? '3px solid #0f172a' : '2.5px solid #ffffff';
+  const size = isSelected ? 40 : 32;
+  const border = isSelected ? '3px solid #0f172a' : '2px solid #ffffff';
   const pulseStyle =
     agent.status === 'live'
-      ? `box-shadow: 0 0 0 7px ${palette.ring}, 0 4px 12px rgba(0,0,0,0.35);`
-      : `box-shadow: 0 3px 10px rgba(0,0,0,0.3);`;
+      ? `box-shadow: 0 0 0 6px ${palette.ring}, 0 3px 10px rgba(0,0,0,0.32);`
+      : `box-shadow: 0 2px 8px rgba(0,0,0,0.28);`;
 
   return L.divIcon({
     className: 'custom-live-agent-marker',
-    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${palette.bg};border:${border};color:#ffffff;font-weight:800;font-size:${isSelected ? 13 : 11}px;display:flex;align-items:center;justify-content:center;${pulseStyle}">${initials}</div>`,
+    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${palette.bg};border:${border};color:#ffffff;font-weight:800;font-size:${isSelected ? 12 : 10}px;display:flex;align-items:center;justify-content:center;${pulseStyle}">${initials}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
   });
 }
 
-function createStartPinIcon(): L.DivIcon {
+function createStartCircleIcon(): L.DivIcon {
   return L.divIcon({
-    className: 'custom-start-pin',
-    html: `<div style="padding:2px 6px;border-radius:9999px;background:#0f172a;border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.35);">START</div>`,
-    iconSize: [48, 22],
-    iconAnchor: [24, 11],
+    className: 'custom-start-circle-pin',
+    html: `<div style="width:24px;height:24px;border-radius:9999px;background:#16a34a;border:2.5px solid #ffffff;color:#ffffff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);">S</div>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
   });
+}
+
+function createStopPinIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'custom-stop-pin',
+    html: `<div style="width:18px;height:18px;border-radius:4px;background:#15803d;border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 5px rgba(0,0,0,0.3);">P</div>`,
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
+}
+
+function createPlaybackCursorIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'custom-playback-cursor',
+    html: `<div style="width:22px;height:22px;border-radius:9999px;background:#2563eb;border:3px solid #ffffff;box-shadow:0 0 0 5px rgba(37,99,235,0.32), 0 3px 10px rgba(0,0,0,0.4);"></div>`,
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  });
+}
+
+function formatPlaybackClock(iso?: string): string {
+  if (!iso) return '--:--';
+  try {
+    return new Date(iso).toLocaleTimeString('en-IN', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).toLowerCase();
+  } catch {
+    return '--:--';
+  }
 }
 
 function MapViewportController({
@@ -103,11 +160,11 @@ function MapViewportController({
     if (curSelected) {
       if (curPoly.length >= 2) {
         const bounds = L.latLngBounds(curPoly);
-        map.fitBounds(bounds, { padding: [55, 55], maxZoom: 15 });
+        map.fitBounds(bounds, { padding: [55, 65], maxZoom: 16 });
         return;
       }
       if (curSelected.lat && curSelected.lng) {
-        map.flyTo([curSelected.lat, curSelected.lng], 15, { duration: 0.7 });
+        map.flyTo([curSelected.lat, curSelected.lng], 15, { duration: 0.6 });
         return;
       }
     }
@@ -126,6 +183,94 @@ function MapViewportController({
   return null;
 }
 
+/**
+ * Imperatively animates the playback marker & traveled polyline path on Leaflet
+ * without triggering React re-renders for the rest of the map or fleet markers.
+ */
+function RoutePlaybackLayer({
+  points,
+  playbackIndex,
+  isPlaying,
+  followCamera,
+}: {
+  points: LiveMapWaypoint[];
+  playbackIndex: number;
+  isPlaying: boolean;
+  followCamera: boolean;
+}) {
+  const map = useMap();
+  const cursorMarkerRef = useRef<L.Marker | null>(null);
+  const traveledLineRef = useRef<L.Polyline | null>(null);
+  const cursorIcon = useMemo(() => createPlaybackCursorIcon(), []);
+
+  useEffect(() => {
+    if (points.length < 2) {
+      if (cursorMarkerRef.current) {
+        cursorMarkerRef.current.remove();
+        cursorMarkerRef.current = null;
+      }
+      if (traveledLineRef.current) {
+        traveledLineRef.current.remove();
+        traveledLineRef.current = null;
+      }
+      return;
+    }
+
+    if (!traveledLineRef.current) {
+      traveledLineRef.current = L.polyline([], {
+        color: '#2563eb',
+        weight: 5,
+        opacity: 0.95,
+      }).addTo(map);
+    }
+
+    if (!cursorMarkerRef.current) {
+      cursorMarkerRef.current = L.marker([points[0].lat, points[0].lng], {
+        icon: cursorIcon,
+        zIndexOffset: 900,
+      }).addTo(map);
+    }
+
+    return () => {
+      if (cursorMarkerRef.current) {
+        cursorMarkerRef.current.remove();
+        cursorMarkerRef.current = null;
+      }
+      if (traveledLineRef.current) {
+        traveledLineRef.current.remove();
+        traveledLineRef.current = null;
+      }
+    };
+  }, [points, map, cursorIcon]);
+
+  useEffect(() => {
+    if (points.length < 2) return;
+    const clampedIdx = Math.max(0, Math.min(playbackIndex, points.length - 1));
+    const curPt = points[clampedIdx];
+    const showOverlay = isPlaying || clampedIdx > 0;
+
+    if (cursorMarkerRef.current) {
+      cursorMarkerRef.current.setOpacity(showOverlay ? 1 : 0);
+      cursorMarkerRef.current.setLatLng([curPt.lat, curPt.lng]);
+    }
+    if (traveledLineRef.current) {
+      const sliced = showOverlay
+        ? points.slice(0, clampedIdx + 1).map((p) => [p.lat, p.lng] as [number, number])
+        : [];
+      traveledLineRef.current.setLatLngs(sliced);
+    }
+
+    if (followCamera && showOverlay) {
+      const latLng = L.latLng(curPt.lat, curPt.lng);
+      if (!map.getBounds().pad(-0.15).contains(latLng)) {
+        map.panTo(latLng, { animate: true, duration: 0.25 });
+      }
+    }
+  }, [points, playbackIndex, isPlaying, followCamera, map]);
+
+  return null;
+}
+
 export default function LiveTrackingMap({
   agents,
   selectedUserId,
@@ -137,6 +282,11 @@ export default function LiveTrackingMap({
   onSelectAgent: (userId: string) => void;
   focusTrigger: number;
 }) {
+  const [mapMode, setMapMode] = useState<'street' | 'satellite'>('street');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [playbackIndex, setPlaybackIndex] = useState(0);
+
   const agentsWithCoords = useMemo(
     () => agents.filter((a) => a.lat !== null && a.lng !== null && a.lat !== 0 && a.lng !== 0),
     [agents]
@@ -147,6 +297,98 @@ export default function LiveTrackingMap({
     [agentsWithCoords, selectedUserId]
   );
 
+  // Full cleaned points for playback + route rendering
+  const selectedRoutePoints = useMemo(() => {
+    if (!selectedAgent || !selectedAgent.waypoints || selectedAgent.waypoints.length === 0) return [];
+    const pts = selectedAgent.waypoints.filter((w) => w.lat && w.lng && w.lat !== 0 && w.lng !== 0);
+    if (selectedAgent.lat && selectedAgent.lng) {
+      const last = pts[pts.length - 1];
+      if (!last || last.lat !== selectedAgent.lat || last.lng !== selectedAgent.lng) {
+        pts.push({
+          lat: selectedAgent.lat,
+          lng: selectedAgent.lng,
+          timestamp: selectedAgent.lastUpdatedAt || undefined,
+          address: selectedAgent.address,
+        });
+      }
+    }
+    return pts;
+  }, [selectedAgent]);
+
+  // Fast polyline coordinates
+  const selectedPolyline: [number, number][] = useMemo(
+    () => selectedRoutePoints.map((w) => [w.lat, w.lng] as [number, number]),
+    [selectedRoutePoints]
+  );
+
+  // Detect meaningful stationary stops (>= 4 minutes within 35 meters) cleanly for P markers
+  const stopPins = useMemo(() => {
+    if (selectedRoutePoints.length < 4) return [];
+    const stops: Array<{ lat: number; lng: number; mins: number; timeLabel: string }> = [];
+    let clusterStartIdx = 0;
+    for (let i = 1; i < selectedRoutePoints.length; i++) {
+      const anchor = selectedRoutePoints[clusterStartIdx];
+      const cur = selectedRoutePoints[i];
+      const dist = haversineMeters(anchor.lat, anchor.lng, cur.lat, cur.lng);
+      if (dist > 35 || i === selectedRoutePoints.length - 1) {
+        const t1 = anchor.timestamp ? new Date(anchor.timestamp).getTime() : 0;
+        const endPt = selectedRoutePoints[dist <= 35 ? i : i - 1];
+        const t2 = endPt?.timestamp ? new Date(endPt.timestamp).getTime() : 0;
+        if (t1 > 0 && t2 > t1) {
+          const mins = Math.round((t2 - t1) / 60000);
+          if (mins >= 4) {
+            stops.push({
+              lat: anchor.lat,
+              lng: anchor.lng,
+              mins,
+              timeLabel: `${formatPlaybackClock(anchor.timestamp)} - ${formatPlaybackClock(endPt.timestamp)}`,
+            });
+          }
+        }
+        clusterStartIdx = i;
+      }
+    }
+    return stops.slice(0, 14);
+  }, [selectedRoutePoints]);
+
+  // Reset playback whenever user switches selected agent
+  const prevUserIdRef = useRef<string | null>(selectedUserId);
+  useEffect(() => {
+    if (prevUserIdRef.current !== selectedUserId) {
+      prevUserIdRef.current = selectedUserId;
+      setIsPlaying(false);
+      setPlaybackIndex(0);
+    }
+  }, [selectedUserId]);
+
+  useEffect(() => {
+    if (playbackIndex >= selectedRoutePoints.length && selectedRoutePoints.length > 0) {
+      setPlaybackIndex(selectedRoutePoints.length - 1);
+      setIsPlaying(false);
+    }
+  }, [selectedRoutePoints.length, playbackIndex]);
+
+  // Playback timer up to 10x speed
+  useEffect(() => {
+    if (!isPlaying || selectedRoutePoints.length < 2) return;
+    const total = selectedRoutePoints.length;
+    const stepAdvance = total > 600 && playbackSpeed >= 5 ? 2 : 1;
+    const intervalMs = Math.max(30, Math.round((320 * stepAdvance) / playbackSpeed));
+
+    const timer = setInterval(() => {
+      setPlaybackIndex((prev) => {
+        const next = prev + stepAdvance;
+        if (next >= total - 1) {
+          setIsPlaying(false);
+          return total - 1;
+        }
+        return next;
+      });
+    }, intervalMs);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, playbackSpeed, selectedRoutePoints.length]);
+
   const defaultCenter: [number, number] = useMemo(() => {
     if (selectedAgent?.lat && selectedAgent?.lng) return [selectedAgent.lat, selectedAgent.lng];
     if (agentsWithCoords.length > 0 && agentsWithCoords[0].lat && agentsWithCoords[0].lng) {
@@ -155,84 +397,239 @@ export default function LiveTrackingMap({
     return [26.1445, 91.7362];
   }, [selectedAgent, agentsWithCoords]);
 
-  const startIcon = useMemo(() => createStartPinIcon(), []);
+  const startCircleIcon = useMemo(() => createStartCircleIcon(), []);
+  const stopPinIcon = useMemo(() => createStopPinIcon(), []);
 
-  const selectedPolyline: [number, number][] = useMemo(() => {
-    if (!selectedAgent || !selectedAgent.waypoints || selectedAgent.waypoints.length === 0) return [];
-    const pts = selectedAgent.waypoints
-      .filter((w) => w.lat && w.lng)
-      .map((w) => [w.lat, w.lng] as [number, number]);
-    if (selectedAgent.lat && selectedAgent.lng) {
-      const last = pts[pts.length - 1];
-      if (!last || last[0] !== selectedAgent.lat || last[1] !== selectedAgent.lng) {
-        pts.push([selectedAgent.lat, selectedAgent.lng]);
-      }
-    }
-    return pts;
-  }, [selectedAgent]);
+  // Precompute agent marker icons so fleet updates do not churn icons unnecessarily
+  const agentMarkersData = useMemo(
+    () =>
+      agentsWithCoords.map((agent) => ({
+        agent,
+        isSelected: agent.userId === selectedUserId,
+        icon: createAgentMarkerIcon(agent, agent.userId === selectedUserId),
+      })),
+    [agentsWithCoords, selectedUserId]
+  );
+
+  const cycleSpeed = () => {
+    const idx = SPEED_OPTIONS.indexOf(playbackSpeed as (typeof SPEED_OPTIONS)[number]);
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+    setPlaybackSpeed(next);
+  };
+
+  const currentPoint =
+    selectedRoutePoints.length > 0
+      ? selectedRoutePoints[Math.min(playbackIndex, selectedRoutePoints.length - 1)]
+      : null;
+
+  const tileUrl =
+    mapMode === 'satellite'
+      ? 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
+      : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
 
   return (
-    <MapContainer
-      center={defaultCenter}
-      zoom={13}
-      style={{ height: '100%', width: '100%', zIndex: 1 }}
-    >
-      <TileLayer
-        attribution='&copy; Google'
-        url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
-      />
+    <div className="relative h-full w-full">
+      <MapContainer
+        center={defaultCenter}
+        zoom={13}
+        preferCanvas={true}
+        style={{ height: '100%', width: '100%', zIndex: 1 }}
+      >
+        <TileLayer key={mapMode} attribution="&copy; Google" url={tileUrl} />
 
-      <MapViewportController
-        agents={agentsWithCoords}
-        selectedAgent={selectedAgent}
-        polyline={selectedPolyline}
-        focusTrigger={focusTrigger}
-      />
+        <MapViewportController
+          agents={agentsWithCoords}
+          selectedAgent={selectedAgent}
+          polyline={selectedPolyline}
+          focusTrigger={focusTrigger}
+        />
 
-      {selectedPolyline.length >= 2 && (
-        <>
-          <Polyline positions={selectedPolyline} color="#0284c7" weight={5} opacity={0.9} />
-          <Marker position={selectedPolyline[0]} icon={startIcon}>
-            <Tooltip direction="top">Shift Start Point</Tooltip>
-          </Marker>
-        </>
-      )}
+        {selectedPolyline.length >= 2 && (
+          <>
+            <Polyline positions={selectedPolyline} color="#0ea5e9" weight={4.5} opacity={0.88} />
+            <Marker position={selectedPolyline[0]} icon={startCircleIcon}>
+              <Tooltip direction="top">
+                Shift Start ({formatPlaybackClock(selectedRoutePoints[0]?.timestamp)})
+              </Tooltip>
+            </Marker>
+          </>
+        )}
 
-      {agentsWithCoords.map((agent) => {
-        const isSelected = agent.userId === selectedUserId;
-        const speedKmh = Math.round((agent.speedMps || 0) * 3.6);
-        return (
-          <Marker
-            key={agent.userId}
-            position={[agent.lat as number, agent.lng as number]}
-            icon={createAgentMarkerIcon(agent, isSelected)}
-            eventHandlers={{
-              click: () => onSelectAgent(agent.userId),
-            }}
-          >
-            <Tooltip direction="top" offset={[0, -16]}>
-              <div className="text-xs font-semibold">
-                {agent.employeeName} • {agent.address}
-              </div>
+        {stopPins.map((stop, idx) => (
+          <Marker key={`stop_${idx}`} position={[stop.lat, stop.lng]} icon={stopPinIcon}>
+            <Tooltip direction="top">
+              Stop ~{stop.mins} min ({stop.timeLabel})
             </Tooltip>
-            <Popup>
-              <div className="space-y-1 text-xs min-w-[200px]">
-                <div className="font-bold text-slate-900 text-sm">{agent.employeeName}</div>
-                <div className="text-slate-500">Code: {agent.employeeCode}</div>
-                <div className="text-slate-800 font-semibold pt-1">{agent.address}</div>
-                <div className="flex justify-between text-slate-600 pt-1">
-                  <span>Distance Covered:</span>
-                  <span className="font-bold">{agent.distanceKm.toFixed(1)} KM</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Current Speed:</span>
-                  <span className="font-bold">{speedKmh} km/h</span>
-                </div>
-              </div>
-            </Popup>
           </Marker>
-        );
-      })}
-    </MapContainer>
+        ))}
+
+        <RoutePlaybackLayer
+          points={selectedRoutePoints}
+          playbackIndex={playbackIndex}
+          isPlaying={isPlaying}
+          followCamera={isPlaying}
+        />
+
+        {agentMarkersData.map(({ agent, icon }) => {
+          const speedKmh = Math.round((agent.speedMps || 0) * 3.6);
+          return (
+            <Marker
+              key={agent.userId}
+              position={[agent.lat as number, agent.lng as number]}
+              icon={icon}
+              eventHandlers={{
+                click: () => onSelectAgent(agent.userId),
+              }}
+            >
+              <Tooltip direction="top" offset={[0, -16]}>
+                <div className="text-xs font-semibold">
+                  {agent.employeeName} • {agent.address}
+                </div>
+              </Tooltip>
+              <Popup>
+                <div className="space-y-1 text-xs min-w-[200px]">
+                  <div className="font-bold text-slate-900 text-sm">{agent.employeeName}</div>
+                  <div className="text-slate-500">Code: {agent.employeeCode}</div>
+                  <div className="text-slate-800 font-semibold pt-1">{agent.address}</div>
+                  <div className="flex justify-between text-slate-600 pt-1">
+                    <span>Distance Covered:</span>
+                    <span className="font-bold">{agent.distanceKm.toFixed(1)} KM</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Current Speed:</span>
+                    <span className="font-bold">{speedKmh} km/h</span>
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
+      </MapContainer>
+
+      {/* Top-Left Google Map | Satellite Toggle Pill (matches Google Maps style next to +/- zoom) */}
+      <div className="absolute top-3 left-14 z-[450] inline-flex items-center rounded-lg bg-white/95 backdrop-blur shadow-md border border-slate-200 p-0.5">
+        <button
+          type="button"
+          onClick={() => setMapMode('street')}
+          className={cn(
+            'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
+            mapMode === 'street'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          )}
+        >
+          <MapIcon className="h-3 w-3" />
+          Map
+        </button>
+        <button
+          type="button"
+          onClick={() => setMapMode('satellite')}
+          className={cn(
+            'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
+            mapMode === 'satellite'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          )}
+        >
+          <Layers className="h-3 w-3" />
+          Satellite
+        </button>
+      </div>
+
+      {/* Bottom Floating Playback Controller (up to 10x speed) */}
+      {selectedRoutePoints.length >= 2 && (
+        <div className="absolute bottom-3 left-3 right-3 z-[450] bg-white/95 backdrop-blur-md rounded-xl border border-slate-200 shadow-lg px-3.5 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-extrabold text-blue-700 tracking-wide flex items-center gap-1">
+                ▶ PLAYBACK:
+              </span>
+              <span className="font-bold text-slate-800">
+                {formatPlaybackClock(currentPoint?.timestamp)}
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="text-slate-600 font-medium">
+                Point {playbackIndex + 1} of {selectedRoutePoints.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {/* Quick speed selector pills + cycle badge */}
+              <div className="hidden sm:inline-flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200">
+                {SPEED_OPTIONS.map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => setPlaybackSpeed(spd)}
+                    className={cn(
+                      'px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors',
+                      playbackSpeed === spd
+                        ? 'bg-amber-500 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    )}
+                  >
+                    {spd}x
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={cycleSpeed}
+                title="Cycle playback speed (1x / 2x / 5x / 10x)"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 transition-colors"
+              >
+                <Zap className="h-3 w-3 text-amber-500 fill-amber-500" />
+                {playbackSpeed}x Speed
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setPlaybackIndex(0);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors"
+              >
+                <Square className="h-2.5 w-2.5 fill-rose-600" />
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isPlaying && playbackIndex >= selectedRoutePoints.length - 1) {
+                  setPlaybackIndex(0);
+                }
+                setIsPlaying((p) => !p);
+              }}
+              aria-label={isPlaying ? 'Pause route playback' : 'Play route playback'}
+              className="h-8 w-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm transition-colors"
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4 fill-white" />
+              ) : (
+                <Play className="h-4 w-4 fill-white ml-0.5" />
+              )}
+            </button>
+
+            <input
+              type="range"
+              min={0}
+              max={selectedRoutePoints.length - 1}
+              value={playbackIndex}
+              onChange={(e) => {
+                setIsPlaying(false);
+                setPlaybackIndex(Number(e.target.value));
+              }}
+              className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+            />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

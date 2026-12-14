@@ -35,7 +35,10 @@ export default function ApprovalsPage() {
   const fetchTrips = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/trips');
+      const qs = new URLSearchParams();
+      if (user?.id) qs.set('viewerId', user.id);
+      if (user?.role) qs.set('viewerRole', user.role);
+      const res = await fetch(`/api/trips?${qs.toString()}`);
       if (!res.ok) throw new Error('Failed to load trips');
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -141,8 +144,9 @@ export default function ApprovalsPage() {
   };
 
   useEffect(() => {
-    fetchTrips();
-  }, []);
+    if (user?.id) fetchTrips();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.role]);
 
   const toggleRow = (id: string) => {
     const newExpanded = new Set(expandedRows);

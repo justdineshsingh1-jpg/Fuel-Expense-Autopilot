@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { upsertLivePosition } from '@/lib/livePositionStore';
+import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,8 +50,14 @@ async function saveStoredAlerts(alerts: AgentAlertRecord[]): Promise<void> {
     });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const { searchParams } = new URL(request.url);
+    const viewerId = searchParams.get('viewerId');
+    const viewerRole = searchParams.get('viewerRole');
+    const allowedIds = await getAllowedUserIdsForViewer(viewerId, viewerRole);
+    const allowedSet = allowedIds ? new Set(allowedIds) : null;
+
     const stored = await loadStoredAlerts();
 
     // Also inspect today's active shifts for heartbeat timeouts (> 12 mins without ping)
@@ -89,7 +96,9 @@ export async function GET() {
       }
     }
 
-    const combined = [...liveOfflineAlerts, ...stored];
+    const combined = [...liveOfflineAlerts, ...stored].filter((a) =>
+      allowedSet ? allowedSet.has(a.user_id) : true
+    );
     const unreadCount = combined.filter((a) => !a.read).length;
 
     return NextResponse.json({

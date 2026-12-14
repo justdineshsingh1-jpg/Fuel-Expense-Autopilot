@@ -14,8 +14,10 @@ import { FLAG_TYPE_LABELS, VALIDATION_RULES } from '@/lib/constants';
 import { formatDate, formatCurrency, cn } from '@/lib/utils';
 import toast from 'react-hot-toast';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
+import { useAuthStore } from '@/lib/store';
 
 export default function FlagsPage() {
+  const { user } = useAuthStore();
   const [trips, setTrips] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'route' | 'ocr' | 'distance' | 'missing'>('all');
@@ -24,7 +26,10 @@ export default function FlagsPage() {
   const fetchFlaggedTrips = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/trips');
+      const qs = new URLSearchParams();
+      if (user?.id) qs.set('viewerId', user.id);
+      if (user?.role) qs.set('viewerRole', user.role);
+      const res = await fetch(`/api/trips?${qs.toString()}`);
       if (!res.ok) throw new Error('Failed to fetch trips');
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -38,8 +43,9 @@ export default function FlagsPage() {
   };
 
   useEffect(() => {
-    fetchFlaggedTrips();
-  }, []);
+    if (user?.id) fetchFlaggedTrips();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.role]);
 
   // Extract all flagged records
   const flaggedItems = useMemo(() => {

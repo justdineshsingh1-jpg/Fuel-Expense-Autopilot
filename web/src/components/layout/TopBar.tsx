@@ -51,7 +51,10 @@ export function TopBar() {
 
     const fetchAlerts = async () => {
       try {
-        const res = await fetch('/api/agent-alerts', { cache: 'no-store' });
+        const qs = new URLSearchParams();
+        if (user?.id) qs.set('viewerId', user.id);
+        if (user?.role) qs.set('viewerRole', user.role);
+        const res = await fetch(`/api/agent-alerts?${qs.toString()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         const list: AgentAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
