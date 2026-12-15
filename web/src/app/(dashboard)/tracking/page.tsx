@@ -217,6 +217,52 @@ export default function AgentLocationDashboardPage() {
     return `${h}h ${mins % 60}m ago`;
   };
 
+  const renderStatusPill = (agent: LiveMapAgent, compact = false) => {
+    if (agent.status === 'live') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
+          {compact ? 'LIVE' : 'LIVE GPS'}
+        </span>
+      );
+    }
+    if (agent.status === 'app_closed') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">
+          <PowerOff className="h-2.5 w-2.5" />
+          BG
+        </span>
+      );
+    }
+    if (agent.status === 'offline') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800 shrink-0">
+          <WifiOff className="h-2.5 w-2.5" />
+          OFFLINE
+        </span>
+      );
+    }
+    if (agent.status === 'ended') {
+      return (
+        <span className="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-800 shrink-0">
+          ENDED
+        </span>
+      );
+    }
+    if (agent.lat && agent.lng) {
+      return (
+        <span className="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-800 shrink-0">
+          LOGGED IN
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 shrink-0">
+        NO SHIFT
+      </span>
+    );
+  };
+
   const liveCount = agents.filter((a) => a.status === 'live').length;
   const closedCount = agents.filter((a) => a.status === 'app_closed').length;
   const offlineCount = agents.filter((a) => a.status === 'offline').length;
@@ -390,24 +436,7 @@ export default function AgentLocationDashboardPage() {
                     <span className="font-bold text-sm text-slate-900 truncate">
                       {focusedAgent.employeeName}
                     </span>
-                    {focusedAgent.status === 'live' ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" />
-                        LIVE GPS
-                      </span>
-                    ) : focusedAgent.status === 'app_closed' ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">
-                        <PowerOff className="h-2.5 w-2.5" />
-                        BG
-                      </span>
-                    ) : focusedAgent.status === 'offline' ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 shrink-0">
-                        <WifiOff className="h-2.5 w-2.5" />
-                        OFFLINE
-                      </span>
-                    ) : (
-                      <Badge variant="default">{focusedAgent.status.toUpperCase()}</Badge>
-                    )}
+                    {renderStatusPill(focusedAgent)}
                   </div>
                   <p className="text-[11px] text-slate-500 font-mono">
                     ID: {focusedAgent.employeeCode} • Updated {lastRefreshedAt || '—'}
@@ -465,8 +494,11 @@ export default function AgentLocationDashboardPage() {
             <Card className="p-3 space-y-2.5 border-t-4 border-t-blue-600 shrink-0">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <h2 className="font-bold text-gray-900 text-sm truncate">{focusedAgent.employeeName}</h2>
-                  <p className="text-[11px] text-gray-500 flex items-center gap-1 truncate">
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="font-bold text-gray-900 text-sm truncate">{focusedAgent.employeeName}</h2>
+                    {renderStatusPill(focusedAgent, true)}
+                  </div>
+                  <p className="text-[11px] text-gray-500 flex items-center gap-1 truncate mt-0.5">
                     <Bike className="h-3 w-3 shrink-0" />
                     {focusedAgent.vehicleDetails} • {focusedAgent.department}
                   </p>
@@ -567,11 +599,14 @@ export default function AgentLocationDashboardPage() {
                       selected && 'bg-blue-50/70 border-l-4 border-l-blue-600'
                     )}
                   >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-xs text-gray-900 truncate">
-                        {a.employeeName}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-xs text-gray-900 truncate">
+                          {a.employeeName}
+                        </span>
+                        {renderStatusPill(a, true)}
                       </div>
-                      <div className="text-[11px] text-gray-500 truncate">{a.address}</div>
+                      <div className="text-[11px] text-gray-500 truncate mt-0.5">{a.address}</div>
                     </div>
                     <div className="text-right shrink-0">
                       <div className="text-xs font-bold text-gray-800">{a.distanceKm.toFixed(1)} KM</div>
