@@ -22,6 +22,8 @@ import {
   Route as RouteIcon,
   IndianRupee,
   Bike,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { cn, formatCurrency } from '@/lib/utils';
@@ -66,6 +68,16 @@ export default function AgentLocationDashboardPage() {
   const [focusedUserId, setFocusedUserId] = useState<string | null>(null);
   const [focusTrigger, setFocusTrigger] = useState<number>(0);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
+  const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isFullScreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullScreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullScreen]);
 
   const isTodaySelected = selectedDate === todayIso;
   const isTeamLeaderViewer = user?.role === 'team_leader';
@@ -205,9 +217,9 @@ export default function AgentLocationDashboardPage() {
   const offlineCount = agents.filter((a) => a.status === 'offline').length;
 
   return (
-    <div className="space-y-4 pb-10">
+    <div className="flex flex-col gap-3 min-h-[calc(100vh-8.5rem)] lg:h-[calc(100vh-8.25rem)]">
       {/* Top Filter Dashboard Bar */}
-      <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white px-4 py-3 rounded-xl border border-gray-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
             <MapPin className="h-5 w-5" />
@@ -322,23 +334,51 @@ export default function AgentLocationDashboardPage() {
             <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', loading && 'animate-spin')} />
             Refresh
           </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsFullScreen((v) => !v)}
+            className="h-10 text-xs font-semibold border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100"
+          >
+            {isFullScreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5 mr-1.5" />
+                Exit Full Screen
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5 mr-1.5" />
+                Full Screen
+              </>
+            )}
+          </Button>
         </div>
       </div>
 
-      {/* Main Hero Grid: Center-Stage Map (8/12) + Focused Agent Dashboard (4/12) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+      {/* Main Hero Area: Full-Height Map + Slim Right Details Pane */}
+      <div className="flex flex-col lg:flex-row gap-3 flex-1 min-h-0">
         {/* HERO MAP CARD */}
-        <Card className="xl:col-span-8 relative overflow-hidden border border-gray-200 shadow-sm min-h-[560px] h-[68vh]">
+        <Card
+          className={cn(
+            'relative overflow-hidden border border-gray-200 shadow-sm',
+            isFullScreen
+              ? 'fixed inset-0 z-[1000] h-screen w-screen rounded-none border-0'
+              : 'flex-1 min-h-[540px] h-full'
+          )}
+        >
           <LiveTrackingMap
             agents={agents}
             selectedUserId={focusedAgent?.userId || null}
             onSelectAgent={handleSelectAgent}
             focusTrigger={focusTrigger}
+            isFullScreen={isFullScreen}
+            onToggleFullScreen={() => setIsFullScreen((v) => !v)}
           />
 
           {/* Floating Location Hero Pill over Top-Right of Map */}
           {focusedAgent && (
-            <div className="absolute top-3 right-3 z-[400] max-w-sm bg-white/95 backdrop-blur-md rounded-xl border border-slate-200 shadow-lg p-3.5 space-y-2">
+            <div className="absolute top-3 right-3 z-[400] max-w-xs sm:max-w-sm bg-white/95 backdrop-blur-md rounded-xl border border-slate-200 shadow-lg p-3 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -413,77 +453,77 @@ export default function AgentLocationDashboardPage() {
           )}
         </Card>
 
-        {/* RIGHT DETAILS DASHBOARD PANEL */}
-        <div className="xl:col-span-4 flex flex-col gap-3 h-[68vh]">
+        {/* SLIM RIGHT DETAILS DASHBOARD PANEL */}
+        <div className="w-full lg:w-[295px] xl:w-[315px] shrink-0 flex flex-col gap-2.5 h-full min-h-0">
           {/* Selected Agent Live Telemetry Dashboard */}
           {focusedAgent ? (
-            <Card className="p-4 space-y-3 border-t-4 border-t-blue-600 shrink-0">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="font-bold text-gray-900 text-base">{focusedAgent.employeeName}</h2>
-                  <p className="text-xs text-gray-500 flex items-center gap-1.5">
-                    <Bike className="h-3.5 w-3.5" />
+            <Card className="p-3 space-y-2.5 border-t-4 border-t-blue-600 shrink-0">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-bold text-gray-900 text-sm truncate">{focusedAgent.employeeName}</h2>
+                  <p className="text-[11px] text-gray-500 flex items-center gap-1 truncate">
+                    <Bike className="h-3 w-3 shrink-0" />
                     {focusedAgent.vehicleDetails} • {focusedAgent.department}
                   </p>
                 </div>
-                <span className="text-xs font-semibold text-gray-500 bg-gray-100 px-2 py-1 rounded">
+                <span className="text-[11px] font-semibold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded shrink-0">
                   {selectedDate.split('-').reverse().join('-')}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                  <span className="text-gray-500 block">Distance Covered</span>
-                  <span className="text-lg font-extrabold text-gray-900">
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                  <span className="text-[11px] text-gray-500 block">Distance Covered</span>
+                  <span className="text-base font-extrabold text-gray-900">
                     {focusedAgent.distanceKm.toFixed(1)} KM
                   </span>
-                  <span className="text-[11px] text-blue-600 block">
+                  <span className="text-[10px] text-blue-600 block">
                     GPS Track: {focusedAgent.gpsDistanceKm.toFixed(1)} KM
                   </span>
                 </div>
 
-                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                  <span className="text-gray-500 block flex items-center gap-1">
+                <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                  <span className="text-[11px] text-gray-500 block flex items-center gap-1">
                     <Gauge className="h-3 w-3" /> Speed &amp; Signal
                   </span>
-                  <span className="text-lg font-extrabold text-gray-900">
+                  <span className="text-base font-extrabold text-gray-900">
                     {Math.round(focusedAgent.speedMps * 3.6)} km/h
                   </span>
-                  <span className="text-[11px] text-gray-500 block">
+                  <span className="text-[10px] text-gray-500 block">
                     Ping: {formatAgo(focusedAgent.minutesSinceSignal)}
                   </span>
                 </div>
 
-                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                  <span className="text-gray-500 block">Odometer Reading</span>
-                  <span className="font-bold text-gray-900">
+                <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                  <span className="text-[11px] text-gray-500 block">Odometer Reading</span>
+                  <span className="font-bold text-gray-900 text-xs">
                     {focusedAgent.startReading !== null ? focusedAgent.startReading : '—'} →{' '}
                     {focusedAgent.endReading !== null ? focusedAgent.endReading : 'Active'}
                   </span>
-                  <span className="text-[11px] text-gray-500 block">
+                  <span className="text-[10px] text-gray-500 block">
                     Start: {formatClock(focusedAgent.startTime)}
                   </span>
                 </div>
 
-                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                  <span className="text-gray-500 block flex items-center gap-1">
+                <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                  <span className="text-[11px] text-gray-500 block flex items-center gap-1">
                     <IndianRupee className="h-3 w-3" /> Expenses
                   </span>
-                  <span className="font-bold text-emerald-700 text-sm">
+                  <span className="font-bold text-emerald-700 text-xs">
                     {formatCurrency(focusedAgent.fuelAmount + focusedAgent.miscAmount)}
                   </span>
-                  <span className="text-[11px] text-gray-500 block">
+                  <span className="text-[10px] text-gray-500 block">
                     Fuel: ₹{focusedAgent.fuelAmount} • Misc: ₹{focusedAgent.miscAmount}
                   </span>
                 </div>
               </div>
 
-              <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-xs">
-                <div className="text-[11px] font-semibold uppercase text-gray-500 flex items-center gap-1 mb-1">
+              <div className="bg-slate-50 p-2 rounded-lg border border-slate-100 text-xs">
+                <div className="text-[10px] font-semibold uppercase text-gray-500 flex items-center gap-1 mb-0.5">
                   <RouteIcon className="h-3 w-3 text-blue-600" />
                   Route Locations ({focusedAgent.waypoints.length} GPS pts)
                 </div>
-                <p className="text-gray-800 font-medium leading-snug">
+                <p className="text-[11px] text-gray-800 font-medium leading-snug line-clamp-2">
                   {focusedAgent.visitedLocations || focusedAgent.address}
                 </p>
               </div>

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-import { Play, Pause, Square, Zap, Layers, Map as MapIcon } from 'lucide-react';
+import { Play, Pause, Square, Zap, Layers, Map as MapIcon, Maximize2, Minimize2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export interface LiveMapWaypoint {
@@ -183,6 +183,17 @@ function MapViewportController({
   return null;
 }
 
+function MapResizeHandler({ resizeKey }: { resizeKey: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    const t = setTimeout(() => {
+      map.invalidateSize({ animate: false });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [resizeKey, map]);
+  return null;
+}
+
 /**
  * Imperatively animates the playback marker & traveled polyline path on Leaflet
  * without triggering React re-renders for the rest of the map or fleet markers.
@@ -276,11 +287,15 @@ export default function LiveTrackingMap({
   selectedUserId,
   onSelectAgent,
   focusTrigger,
+  isFullScreen = false,
+  onToggleFullScreen,
 }: {
   agents: LiveMapAgent[];
   selectedUserId: string | null;
   onSelectAgent: (userId: string) => void;
   focusTrigger: number;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
 }) {
   const [mapMode, setMapMode] = useState<'street' | 'satellite'>('street');
   const [isPlaying, setIsPlaying] = useState(false);
@@ -437,6 +452,8 @@ export default function LiveTrackingMap({
       >
         <TileLayer key={mapMode} attribution="&copy; Google" url={tileUrl} />
 
+        <MapResizeHandler resizeKey={isFullScreen} />
+
         <MapViewportController
           agents={agentsWithCoords}
           selectedAgent={selectedAgent}
@@ -506,34 +523,57 @@ export default function LiveTrackingMap({
         })}
       </MapContainer>
 
-      {/* Top-Left Google Map | Satellite Toggle Pill (matches Google Maps style next to +/- zoom) */}
-      <div className="absolute top-3 left-14 z-[450] inline-flex items-center rounded-lg bg-white/95 backdrop-blur shadow-md border border-slate-200 p-0.5">
-        <button
-          type="button"
-          onClick={() => setMapMode('street')}
-          className={cn(
-            'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
-            mapMode === 'street'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          )}
-        >
-          <MapIcon className="h-3 w-3" />
-          Map
-        </button>
-        <button
-          type="button"
-          onClick={() => setMapMode('satellite')}
-          className={cn(
-            'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
-            mapMode === 'satellite'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          )}
-        >
-          <Layers className="h-3 w-3" />
-          Satellite
-        </button>
+      {/* Top-Left Google Map | Satellite + Full Screen Toggle Pill */}
+      <div className="absolute top-3 left-14 z-[450] flex items-center gap-2">
+        <div className="inline-flex items-center rounded-lg bg-white/95 backdrop-blur shadow-md border border-slate-200 p-0.5">
+          <button
+            type="button"
+            onClick={() => setMapMode('street')}
+            className={cn(
+              'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
+              mapMode === 'street'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            )}
+          >
+            <MapIcon className="h-3 w-3" />
+            Map
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapMode('satellite')}
+            className={cn(
+              'px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all',
+              mapMode === 'satellite'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            )}
+          >
+            <Layers className="h-3 w-3" />
+            Satellite
+          </button>
+        </div>
+
+        {onToggleFullScreen && (
+          <button
+            type="button"
+            onClick={onToggleFullScreen}
+            title={isFullScreen ? 'Exit Full Screen (Esc)' : 'View Full Screen Map'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 hover:bg-white backdrop-blur shadow-md border border-slate-200 text-xs font-bold text-slate-800 transition-colors"
+          >
+            {isFullScreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5 text-rose-600" />
+                Exit Full Screen
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5 text-blue-600" />
+                Full Screen
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Bottom Floating Playback Controller (up to 10x speed) */}
