@@ -1,6 +1,6 @@
 'use client';
-import { useEffect } from 'react';
-import { MapContainer, TileLayer, Polyline, Marker, Popup } from 'react-leaflet';
+import { useMemo } from 'react';
+import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
@@ -38,12 +38,39 @@ export interface RouteMapProps {
   osrmDistanceKm?: number;
 }
 
+function createRoutePinIcon(kind: 'start' | 'end', overlapOffset: boolean): L.DivIcon {
+  const isStart = kind === 'start';
+  const bg = isStart ? '#16a34a' : '#dc2626';
+  const label = isStart ? '● START' : '■ END';
+  return L.divIcon({
+    className: isStart ? 'custom-route-start-pin' : 'custom-route-end-pin',
+    html: `<div style="display:inline-flex;align-items:center;padding:3px 8px;border-radius:9999px;background:${bg};border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.38);">${label}</div>`,
+    iconSize: [64, 24],
+    iconAnchor: overlapOffset ? (isStart ? [68, 12] : [-4, 12]) : [32, 12],
+  });
+}
+
 export default function RouteMap({
   waypoints,
   distanceKm,
   claimedDistanceKm,
   osrmDistanceKm,
 }: RouteMapProps) {
+  const positions: [number, number][] = useMemo(
+    () => (waypoints || []).map((wp) => [wp.lat, wp.lng] as [number, number]),
+    [waypoints]
+  );
+
+  const overlapOffset = useMemo(() => {
+    if (positions.length < 2) return false;
+    const p1 = positions[0];
+    const p2 = positions[positions.length - 1];
+    return Math.abs(p1[0] - p2[0]) < 0.0004 && Math.abs(p1[1] - p2[1]) < 0.0004;
+  }, [positions]);
+
+  const startIcon = useMemo(() => createRoutePinIcon('start', overlapOffset), [overlapOffset]);
+  const endIcon = useMemo(() => createRoutePinIcon('end', overlapOffset), [overlapOffset]);
+
   if (!waypoints || waypoints.length === 0) {
     return (
       <div className="h-full w-full flex items-center justify-center bg-gray-100 text-gray-500 rounded-xl">
@@ -52,7 +79,6 @@ export default function RouteMap({
     );
   }
 
-  const positions: [number, number][] = waypoints.map((wp) => [wp.lat, wp.lng]);
   const center = positions[Math.floor(positions.length / 2)];
 
   // ACTUAL distance computed along the polyline path
@@ -65,6 +91,7 @@ export default function RouteMap({
     <MapContainer
       center={center}
       zoom={13}
+      preferCanvas={true}
       style={{ height: '100%', width: '100%', borderRadius: '0.75rem', zIndex: 1 }}
     >
       <TileLayer
@@ -116,10 +143,11 @@ export default function RouteMap({
       </Polyline>
 
       {/* Start Marker */}
-      <Marker position={positions[0]}>
+      <Marker position={positions[0]} icon={startIcon} zIndexOffset={700}>
+        <Tooltip direction="top">Start Point</Tooltip>
         <Popup>
           <div className="text-xs p-1">
-            <strong>Trip Start</strong>
+            <strong className="text-emerald-700">Trip Start Point</strong>
             <p className="text-slate-500 mt-0.5">{waypoints[0].timestamp || 'Origin'}</p>
           </div>
         </Popup>
@@ -127,10 +155,11 @@ export default function RouteMap({
 
       {/* End Marker */}
       {positions.length > 1 && (
-        <Marker position={positions[positions.length - 1]}>
+        <Marker position={positions[positions.length - 1]} icon={endIcon} zIndexOffset={750}>
+          <Tooltip direction="top">End Point</Tooltip>
           <Popup>
             <div className="text-xs p-1">
-              <strong>Trip End</strong>
+              <strong className="text-rose-700">Trip End Point</strong>
               <p className="text-slate-500 mt-0.5">{waypoints[waypoints.length - 1].timestamp || 'Destination'}</p>
               <p className="text-sky-600 font-semibold mt-1">Total Path: {actualPolylineDistance} KM</p>
             </div>

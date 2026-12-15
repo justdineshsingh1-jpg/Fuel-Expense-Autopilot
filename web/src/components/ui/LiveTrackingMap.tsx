@@ -85,12 +85,23 @@ function createAgentMarkerIcon(agent: LiveMapAgent, isSelected: boolean): L.DivI
   });
 }
 
-function createStartCircleIcon(): L.DivIcon {
+function createStartPinIcon(offsetRight = false): L.DivIcon {
   return L.divIcon({
     className: 'custom-start-circle-pin',
-    html: `<div style="width:24px;height:24px;border-radius:9999px;background:#16a34a;border:2.5px solid #ffffff;color:#ffffff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);">S</div>`,
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
+    html: `<div style="display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:9999px;background:#16a34a;border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.38);">● START</div>`,
+    iconSize: [64, 24],
+    iconAnchor: offsetRight ? [68, 12] : [32, 12],
+  });
+}
+
+function createEndPinIcon(isLive: boolean, offsetRight = false): L.DivIcon {
+  const bg = isLive ? '#2563eb' : '#dc2626';
+  const label = isLive ? '● LIVE' : '■ END';
+  return L.divIcon({
+    className: 'custom-end-circle-pin',
+    html: `<div style="display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:9999px;background:${bg};border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:800;letter-spacing:0.4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.38);">${label}</div>`,
+    iconSize: [58, 24],
+    iconAnchor: offsetRight ? [-4, 12] : [29, 12],
   });
 }
 
@@ -360,7 +371,18 @@ export default function LiveTrackingMap({
     return [26.1445, 91.7362];
   }, [selectedAgent, agentsWithCoords]);
 
-  const startCircleIcon = useMemo(() => createStartCircleIcon(), []);
+  const startAndEndClose = useMemo(() => {
+    if (selectedPolyline.length < 2) return false;
+    const p1 = selectedPolyline[0];
+    const p2 = selectedPolyline[selectedPolyline.length - 1];
+    return Math.abs(p1[0] - p2[0]) < 0.0004 && Math.abs(p1[1] - p2[1]) < 0.0004;
+  }, [selectedPolyline]);
+
+  const startCircleIcon = useMemo(() => createStartPinIcon(startAndEndClose), [startAndEndClose]);
+  const endPinIcon = useMemo(
+    () => createEndPinIcon(Boolean(selectedAgent?.isShiftActive), startAndEndClose),
+    [selectedAgent?.isShiftActive, startAndEndClose]
+  );
 
   // Precompute agent marker icons so fleet updates do not churn icons unnecessarily
   const agentMarkersData = useMemo(
@@ -411,10 +433,47 @@ export default function LiveTrackingMap({
         {selectedPolyline.length >= 2 && (
           <>
             <Polyline positions={selectedPolyline} color="#0ea5e9" weight={4.5} opacity={0.88} />
-            <Marker position={selectedPolyline[0]} icon={startCircleIcon}>
+            <Marker position={selectedPolyline[0]} icon={startCircleIcon} zIndexOffset={700}>
               <Tooltip direction="top">
-                Shift Start ({formatPlaybackClock(selectedRoutePoints[0]?.timestamp)})
+                Start Point ({formatPlaybackClock(selectedRoutePoints[0]?.timestamp)})
               </Tooltip>
+              <Popup>
+                <div className="text-xs space-y-0.5">
+                  <div className="font-bold text-emerald-700">Shift Start Point</div>
+                  <div className="text-slate-600">
+                    Time: {formatPlaybackClock(selectedRoutePoints[0]?.timestamp)}
+                  </div>
+                  {selectedRoutePoints[0]?.address && (
+                    <div className="text-slate-700">{selectedRoutePoints[0].address}</div>
+                  )}
+                </div>
+              </Popup>
+            </Marker>
+            <Marker
+              position={selectedPolyline[selectedPolyline.length - 1]}
+              icon={endPinIcon}
+              zIndexOffset={750}
+            >
+              <Tooltip direction="top">
+                {selectedAgent?.isShiftActive ? 'Current Live Point' : 'End Point'} (
+                {formatPlaybackClock(selectedRoutePoints[selectedRoutePoints.length - 1]?.timestamp)})
+              </Tooltip>
+              <Popup>
+                <div className="text-xs space-y-0.5">
+                  <div className="font-bold text-rose-700">
+                    {selectedAgent?.isShiftActive ? 'Current Live Position' : 'Shift End Point'}
+                  </div>
+                  <div className="text-slate-600">
+                    Time:{' '}
+                    {formatPlaybackClock(
+                      selectedRoutePoints[selectedRoutePoints.length - 1]?.timestamp
+                    )}
+                  </div>
+                  {selectedAgent?.address && (
+                    <div className="text-slate-700">{selectedAgent.address}</div>
+                  )}
+                </div>
+              </Popup>
             </Marker>
           </>
         )}
