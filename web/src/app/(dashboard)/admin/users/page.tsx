@@ -34,7 +34,7 @@ export default function UsersPage() {
   const [assignedExecIds, setAssignedExecIds] = useState<string[]>([]);
 
   const managerUsers = users.filter((u) =>
-    ['team_leader', 'manager', 'managing_director', 'developer'].includes(u.role)
+    ['team_leader', 'manager'].includes(u.role)
   );
   const userById = new Map<string, any>(users.map((u) => [u.id, u]));
 
@@ -234,8 +234,15 @@ export default function UsersPage() {
                           : users.filter((x) => x.reporting_to === u.id).map((x) => x.id);
                         const hasTeamRole = u.role === 'team_leader' || u.role === 'manager';
 
+                        if (isFullAdminRole(u.role)) {
+                          return (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              All Agents (Default)
+                            </span>
+                          );
+                        }
                         if (leaderIds.length === 0 && !hasTeamRole) {
-                          return <span className="text-xs text-gray-400">Direct Admin</span>;
+                          return <span className="text-xs text-gray-400">Admin / Developer Only</span>;
                         }
                         return (
                           <>
@@ -360,7 +367,7 @@ export default function UsersPage() {
               {managerUsers.length > 0 && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">
-                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Multiple allowed)</span>
+                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Developer &amp; Admin always see all)</span>
                   </label>
                   <div className="max-h-28 overflow-y-auto border rounded-lg p-2 space-y-1 bg-slate-50">
                     {managerUsers.map((m) => {
@@ -450,7 +457,7 @@ export default function UsersPage() {
               {managerUsers.filter((m) => m.id !== editingUser.id).length > 0 && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">
-                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Multiple allowed)</span>
+                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Developer &amp; Admin always see all)</span>
                   </label>
                   <div className="max-h-28 overflow-y-auto border rounded-lg p-2 space-y-1 bg-slate-50">
                     {managerUsers
