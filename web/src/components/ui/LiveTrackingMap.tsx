@@ -47,19 +47,6 @@ export interface LiveMapAgent {
 
 const SPEED_OPTIONS = [1, 2, 5, 10] as const;
 
-function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371000;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lng2 - lng1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-}
-
 function getStatusColor(status: LiveMapAgent['status']): { bg: string; ring: string } {
   switch (status) {
     case 'live':
@@ -104,15 +91,6 @@ function createStartCircleIcon(): L.DivIcon {
     html: `<div style="width:24px;height:24px;border-radius:9999px;background:#16a34a;border:2.5px solid #ffffff;color:#ffffff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);">S</div>`,
     iconSize: [24, 24],
     iconAnchor: [12, 12],
-  });
-}
-
-function createStopPinIcon(): L.DivIcon {
-  return L.divIcon({
-    className: 'custom-stop-pin',
-    html: `<div style="width:18px;height:18px;border-radius:4px;background:#15803d;border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 5px rgba(0,0,0,0.3);">P</div>`,
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
   });
 }
 
@@ -336,36 +314,6 @@ export default function LiveTrackingMap({
     [selectedRoutePoints]
   );
 
-  // Detect meaningful stationary stops (>= 4 minutes within 35 meters) cleanly for P markers
-  const stopPins = useMemo(() => {
-    if (selectedRoutePoints.length < 4) return [];
-    const stops: Array<{ lat: number; lng: number; mins: number; timeLabel: string }> = [];
-    let clusterStartIdx = 0;
-    for (let i = 1; i < selectedRoutePoints.length; i++) {
-      const anchor = selectedRoutePoints[clusterStartIdx];
-      const cur = selectedRoutePoints[i];
-      const dist = haversineMeters(anchor.lat, anchor.lng, cur.lat, cur.lng);
-      if (dist > 35 || i === selectedRoutePoints.length - 1) {
-        const t1 = anchor.timestamp ? new Date(anchor.timestamp).getTime() : 0;
-        const endPt = selectedRoutePoints[dist <= 35 ? i : i - 1];
-        const t2 = endPt?.timestamp ? new Date(endPt.timestamp).getTime() : 0;
-        if (t1 > 0 && t2 > t1) {
-          const mins = Math.round((t2 - t1) / 60000);
-          if (mins >= 4) {
-            stops.push({
-              lat: anchor.lat,
-              lng: anchor.lng,
-              mins,
-              timeLabel: `${formatPlaybackClock(anchor.timestamp)} - ${formatPlaybackClock(endPt.timestamp)}`,
-            });
-          }
-        }
-        clusterStartIdx = i;
-      }
-    }
-    return stops.slice(0, 14);
-  }, [selectedRoutePoints]);
-
   // Reset playback whenever user switches selected agent
   const prevUserIdRef = useRef<string | null>(selectedUserId);
   useEffect(() => {
@@ -413,7 +361,6 @@ export default function LiveTrackingMap({
   }, [selectedAgent, agentsWithCoords]);
 
   const startCircleIcon = useMemo(() => createStartCircleIcon(), []);
-  const stopPinIcon = useMemo(() => createStopPinIcon(), []);
 
   // Precompute agent marker icons so fleet updates do not churn icons unnecessarily
   const agentMarkersData = useMemo(
@@ -471,14 +418,6 @@ export default function LiveTrackingMap({
             </Marker>
           </>
         )}
-
-        {stopPins.map((stop, idx) => (
-          <Marker key={`stop_${idx}`} position={[stop.lat, stop.lng]} icon={stopPinIcon}>
-            <Tooltip direction="top">
-              Stop ~{stop.mins} min ({stop.timeLabel})
-            </Tooltip>
-          </Marker>
-        ))}
 
         <RoutePlaybackLayer
           points={selectedRoutePoints}
