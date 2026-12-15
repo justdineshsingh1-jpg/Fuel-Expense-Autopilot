@@ -45,6 +45,7 @@ interface AgentDropdownOption {
   employee_code: string;
   role: string;
   reporting_to?: string | null;
+  assigned_team_leader_ids?: string[];
   is_active?: boolean;
 }
 
@@ -86,7 +87,11 @@ export default function AgentLocationDashboardPage() {
   const visibleAgentOptions = useMemo(() => {
     if (isTeamLeaderViewer || selectedTeamLeaderFilter === 'ALL') return agentOptions;
     return agentOptions.filter(
-      (u) => u.id === selectedTeamLeaderFilter || u.reporting_to === selectedTeamLeaderFilter
+      (u) =>
+        u.id === selectedTeamLeaderFilter ||
+        u.reporting_to === selectedTeamLeaderFilter ||
+        (Array.isArray(u.assigned_team_leader_ids) &&
+          u.assigned_team_leader_ids.includes(selectedTeamLeaderFilter))
     );
   }, [agentOptions, isTeamLeaderViewer, selectedTeamLeaderFilter]);
 

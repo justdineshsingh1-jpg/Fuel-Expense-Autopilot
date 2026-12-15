@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionsMap } from '@/lib/livePositionStore';
 import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
-import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
+import { getAllowedUserIdsForViewer, getTeamMemberIdsForLeader } from '@/lib/teamScope';
 
 export const dynamic = 'force-dynamic';
 
@@ -80,8 +80,14 @@ export async function GET(request: Request) {
     const isToday = targetDate === todayIso;
     const includeRoutes = searchParams.get('includeRoutes') !== '0';
 
-    const allowedViewerIds = await getAllowedUserIdsForViewer(viewerId, viewerRole);
+    const [allowedViewerIds, teamLeaderMemberIds] = await Promise.all([
+      getAllowedUserIdsForViewer(viewerId, viewerRole),
+      teamLeaderId && teamLeaderId !== 'ALL'
+        ? getTeamMemberIdsForLeader(teamLeaderId)
+        : Promise.resolve(null as string[] | null),
+    ]);
     const allowedViewerSet = allowedViewerIds ? new Set(allowedViewerIds) : null;
+    const teamLeaderMemberSet = teamLeaderMemberIds ? new Set(teamLeaderMemberIds) : null;
     if (allowedViewerSet && targetUserId && targetUserId !== 'ALL' && !allowedViewerSet.has(targetUserId)) {
       return NextResponse.json({
         serverTime: new Date().toISOString(),
@@ -162,12 +168,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // Apply role & Team Leader scope + include active app-logged-in users
+    // Apply role & Team Leader scope (many-to-many) + include active app-logged-in users
     const users = rawUsers.filter((u: any) => {
       if (allowedViewerSet && !allowedViewerSet.has(u.id)) return false;
-      if (teamLeaderId && teamLeaderId !== 'ALL') {
-        if (u.id !== teamLeaderId && u.reporting_to !== teamLeaderId) return false;
-      }
+      if (teamLeaderMemberSet && !teamLeaderMemberSet.has(u.id)) return false;
       if (targetUserId && targetUserId !== 'ALL') return true;
       if (u.is_active === false) return false;
       if (u.role === 'field_agent') return true;

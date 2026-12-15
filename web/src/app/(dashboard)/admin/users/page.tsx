@@ -29,7 +29,8 @@ export default function UsersPage() {
   const [newUserRole, setNewUserRole] = useState('field_agent');
   const [newUserDept, setNewUserDept] = useState('Sales');
   const [newUserVehicle, setNewUserVehicle] = useState('2 Wheeler');
-  const [newUserReportingTo, setNewUserReportingTo] = useState('');
+  const [newUserLeaderIds, setNewUserLeaderIds] = useState<string[]>([]);
+  const [assignedLeaderIds, setAssignedLeaderIds] = useState<string[]>([]);
   const [assignedExecIds, setAssignedExecIds] = useState<string[]>([]);
 
   const managerUsers = users.filter((u) =>
@@ -72,7 +73,16 @@ export default function UsersPage() {
 
   const openEditModal = (u: any) => {
     setEditingUser({ ...u });
-    setAssignedExecIds(users.filter((x) => x.reporting_to === u.id).map((x) => x.id));
+    const existingExecs = Array.isArray(u.assigned_executive_ids)
+      ? u.assigned_executive_ids
+      : users.filter((x) => x.reporting_to === u.id).map((x) => x.id);
+    const existingLeaders = Array.isArray(u.assigned_team_leader_ids)
+      ? u.assigned_team_leader_ids
+      : u.reporting_to
+        ? [u.reporting_to]
+        : [];
+    setAssignedExecIds(existingExecs);
+    setAssignedLeaderIds(existingLeaders);
     setShowEditModal(true);
   };
 
@@ -93,7 +103,7 @@ export default function UsersPage() {
           role: editingUser.role,
           department: editingUser.department,
           vehicle_details: editingUser.vehicle_details || '2 Wheeler',
-          reporting_to: editingUser.reporting_to || null,
+          assigned_team_leader_ids: assignedLeaderIds,
           ...(editingUser.role === 'team_leader' || editingUser.role === 'manager'
             ? { assigned_executive_ids: assignedExecIds }
             : {}),
@@ -129,7 +139,7 @@ export default function UsersPage() {
           role: newUserRole,
           department: newUserDept,
           vehicle_details: newUserVehicle,
-          reporting_to: newUserReportingTo || null,
+          assigned_team_leader_ids: newUserLeaderIds,
         })
       });
       if (!res.ok) throw new Error('Failed to create user');
@@ -137,7 +147,7 @@ export default function UsersPage() {
       toast.dismiss();
       toast.success('Agent created successfully!');
       setShowAddModal(false);
-      setNewUserName(''); setNewUserEmail(''); setNewUserCode(''); setNewUserPassword(''); setNewUserReportingTo('');
+      setNewUserName(''); setNewUserEmail(''); setNewUserCode(''); setNewUserPassword(''); setNewUserLeaderIds([]);
     } catch (err) {
       toast.dismiss();
       toast.error('Error creating user');
@@ -211,18 +221,42 @@ export default function UsersPage() {
                     </Badge>
                     <div className="text-xs text-gray-500 mt-1">{u.department}</div>
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    {u.reporting_to && userById.get(u.reporting_to) ? (
-                      <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                        Reports to: {userById.get(u.reporting_to).full_name}
-                      </span>
-                    ) : u.role === 'team_leader' || u.role === 'manager' ? (
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                        Team: {users.filter((x) => x.reporting_to === u.id).length} Executives
-                      </span>
-                    ) : (
-                      <span className="text-xs text-gray-400">Direct Admin</span>
-                    )}
+                  <td className="px-6 py-4">
+                    <div className="flex flex-wrap gap-1 max-w-[240px]">
+                      {(() => {
+                        const leaderIds: string[] = Array.isArray(u.assigned_team_leader_ids)
+                          ? u.assigned_team_leader_ids
+                          : u.reporting_to
+                            ? [u.reporting_to]
+                            : [];
+                        const execIds: string[] = Array.isArray(u.assigned_executive_ids)
+                          ? u.assigned_executive_ids
+                          : users.filter((x) => x.reporting_to === u.id).map((x) => x.id);
+                        const hasTeamRole = u.role === 'team_leader' || u.role === 'manager';
+
+                        if (leaderIds.length === 0 && !hasTeamRole) {
+                          return <span className="text-xs text-gray-400">Direct Admin</span>;
+                        }
+                        return (
+                          <>
+                            {leaderIds.map((lid) => {
+                              const ldr = userById.get(lid);
+                              if (!ldr) return null;
+                              return (
+                                <span key={lid} className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                  TL: {ldr.full_name}
+                                </span>
+                              );
+                            })}
+                            {hasTeamRole && (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                Team: {execIds.length} Executives
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
@@ -271,12 +305,12 @@ export default function UsersPage() {
       {/* Add Agent Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div className="bg-slate-900 p-4 text-white flex justify-between items-center">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-900 p-4 text-white flex justify-between items-center shrink-0">
               <h3 className="font-bold text-lg">Onboard New Agent</h3>
               <button onClick={() => setShowAddModal(false)} className="text-gray-400 hover:text-white"><X className="h-6 w-6" /></button>
             </div>
-            <form onSubmit={handleAddUser} className="p-6 space-y-4">
+            <form onSubmit={handleAddUser} className="p-6 space-y-4 overflow-y-auto">
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Full Name</label>
@@ -316,26 +350,41 @@ export default function UsersPage() {
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1">Default Vehicle Type</label>
-                  <select value={newUserVehicle} onChange={e => setNewUserVehicle(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
-                    <option value="2 Wheeler">2 Wheeler</option>
-                    <option value="4 Wheeler">4 Wheeler</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1">Reporting To (Team Leader)</label>
-                  <select value={newUserReportingTo} onChange={e => setNewUserReportingTo(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
-                    <option value="">Direct Admin / None</option>
-                    {managerUsers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.full_name} ({m.role.replace('_', ' ')})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">Default Vehicle Type</label>
+                <select value={newUserVehicle} onChange={e => setNewUserVehicle(e.target.value)} className="w-full border rounded-lg px-3 py-2 bg-white">
+                  <option value="2 Wheeler">2 Wheeler</option>
+                  <option value="4 Wheeler">4 Wheeler</option>
+                </select>
               </div>
+              {managerUsers.length > 0 && (
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">
+                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Multiple allowed)</span>
+                  </label>
+                  <div className="max-h-28 overflow-y-auto border rounded-lg p-2 space-y-1 bg-slate-50">
+                    {managerUsers.map((m) => {
+                      const checked = newUserLeaderIds.includes(m.id);
+                      return (
+                        <label key={m.id} className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer hover:bg-white px-2 py-1 rounded">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewUserLeaderIds((prev) =>
+                                checked ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                              )
+                            }
+                            className="rounded border-gray-300 text-primary focus:ring-primary"
+                          />
+                          <span className="font-semibold">{m.full_name}</span>
+                          <span className="text-gray-400">({m.role.replace('_', ' ')})</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="pt-4 flex justify-end gap-3">
                 <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>Cancel</Button>
                 <Button type="submit" disabled={isLoading}>{isLoading ? 'Saving...' : 'Create Agent Account'}</Button>
@@ -348,12 +397,12 @@ export default function UsersPage() {
       {/* Edit Agent Modal */}
       {showEditModal && editingUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div className="bg-slate-900 p-4 text-white flex justify-between items-center">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-900 p-4 text-white flex justify-between items-center shrink-0">
               <h3 className="font-bold text-lg">Edit Agent Profile</h3>
               <button onClick={() => setShowEditModal(false)} className="text-gray-400 hover:text-white"><X className="h-6 w-6" /></button>
             </div>
-            <form onSubmit={handleEditSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleEditSubmit} className="p-6 space-y-4 overflow-y-auto">
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Full Name</label>
@@ -390,29 +439,44 @@ export default function UsersPage() {
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">Vehicle Type</label>
+                <select value={editingUser.vehicle_details || '2 Wheeler'} onChange={e => setEditingUser({ ...editingUser, vehicle_details: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
+                  <option value="2 Wheeler">2 Wheeler</option>
+                  <option value="4 Wheeler">4 Wheeler</option>
+                  <option value="Own Bike">Own Bike</option>
+                </select>
+              </div>
+              {managerUsers.filter((m) => m.id !== editingUser.id).length > 0 && (
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1">Vehicle Type</label>
-                  <select value={editingUser.vehicle_details || '2 Wheeler'} onChange={e => setEditingUser({ ...editingUser, vehicle_details: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
-                    <option value="2 Wheeler">2 Wheeler</option>
-                    <option value="4 Wheeler">4 Wheeler</option>
-                    <option value="Own Bike">Own Bike</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1">Reporting To (Team Leader)</label>
-                  <select value={editingUser.reporting_to || ''} onChange={e => setEditingUser({ ...editingUser, reporting_to: e.target.value })} className="w-full border rounded-lg px-3 py-2 bg-white">
-                    <option value="">Direct Admin / None</option>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">
+                    Visible to Team Leader(s) <span className="text-xs font-normal text-gray-500">(Multiple allowed)</span>
+                  </label>
+                  <div className="max-h-28 overflow-y-auto border rounded-lg p-2 space-y-1 bg-slate-50">
                     {managerUsers
                       .filter((m) => m.id !== editingUser.id)
-                      .map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.full_name} ({m.role.replace('_', ' ')})
-                        </option>
-                      ))}
-                  </select>
+                      .map((m) => {
+                        const checked = assignedLeaderIds.includes(m.id);
+                        return (
+                          <label key={m.id} className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer hover:bg-white px-2 py-1 rounded">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAssignedLeaderIds((prev) =>
+                                  checked ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                                )
+                              }
+                              className="rounded border-gray-300 text-primary focus:ring-primary"
+                            />
+                            <span className="font-semibold">{m.full_name}</span>
+                            <span className="text-gray-400">({m.role.replace('_', ' ')})</span>
+                          </label>
+                        );
+                      })}
+                  </div>
                 </div>
-              </div>
+              )}
               {(editingUser.role === 'team_leader' || editingUser.role === 'manager') && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">
