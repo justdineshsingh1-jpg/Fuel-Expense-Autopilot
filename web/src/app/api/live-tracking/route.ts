@@ -112,7 +112,6 @@ export async function GET(request: Request) {
       .select(
         'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, misc_amount, misc_particulars, approval_status, start_lat, start_lng, end_lat, end_lng, start_capture_timestamp, end_capture_timestamp, created_at, updated_at'
       )
-      .neq('approval_status', 'abandoned')
       .order('created_at', { ascending: false });
 
     if (targetUserId && targetUserId !== 'ALL') {
@@ -158,8 +157,25 @@ export async function GET(request: Request) {
 
     const activeTripByUser = new Map<string, any>();
     const latestTripByUser = new Map<string, any>();
+    const routeTripsByUser = new Map<string, any[]>();
+
     for (const t of trips) {
       if (!t.user_id) continue;
+      const isAbandoned = t.approval_status === 'abandoned';
+      const movedKm = Math.max(
+        Number(t.osrm_distance_km || 0),
+        Number(t.osrm_calculated_km || 0),
+        Number(t.distance_km || 0)
+      );
+
+      // Include non-abandoned trips, plus any same-day restarted shift that recorded real travel (> 0.2 KM)
+      if (!isAbandoned || (t.log_date === targetDate && movedKm > 0.2)) {
+        const list = routeTripsByUser.get(t.user_id) || [];
+        list.push(t);
+        routeTripsByUser.set(t.user_id, list);
+      }
+
+      if (isAbandoned) continue;
       if (!latestTripByUser.has(t.user_id)) {
         latestTripByUser.set(t.user_id, t);
       }
@@ -180,24 +196,34 @@ export async function GET(request: Request) {
       return false;
     });
 
-    // Fetch route map_history in parallel for users with an actual trip (capped to 40 users)
+    // Fetch & stitch same-day route map_history in parallel (preserves earlier route if shift restarted mid-day)
     const activeWaypointsByUser = new Map<string, any[]>();
     if (includeRoutes) {
-      const usersWithTrips = users.filter((u: any) => activeTripByUser.has(u.id) || latestTripByUser.has(u.id));
+      const usersWithTrips = users.filter((u: any) => (routeTripsByUser.get(u.id)?.length || 0) > 0);
       await Promise.allSettled(
         usersWithTrips.slice(0, 40).map(async (u: any) => {
-          const t = activeTripByUser.get(u.id) || latestTripByUser.get(u.id);
-          if (t?.id) {
-            const { data } = await supabaseAdmin.storage
-              .from('fuel-receipts')
-              .download(`map_history/${t.id}.json`);
-            if (data) {
+          const userTrips = [...(routeTripsByUser.get(u.id) || [])].sort((a, b) =>
+            String(a.created_at || '').localeCompare(String(b.created_at || ''))
+          );
+          let stitched: any[] = [];
+          const downloads = await Promise.allSettled(
+            userTrips.slice(0, 4).map(async (t) => {
+              const { data } = await supabaseAdmin.storage
+                .from('fuel-receipts')
+                .download(`map_history/${t.id}.json`);
+              if (!data) return [];
               const parsed = JSON.parse(await data.text());
-              if (Array.isArray(parsed?.waypoints) && parsed.waypoints.length > 0) {
-                activeWaypointsByUser.set(u.id, parsed.waypoints);
-                return;
-              }
+              return Array.isArray(parsed?.waypoints) ? parsed.waypoints : [];
+            })
+          );
+          for (const d of downloads) {
+            if (d.status === 'fulfilled' && d.value.length > 0) {
+              stitched = mergeWaypoints(stitched, d.value);
             }
+          }
+          if (stitched.length > 0) {
+            activeWaypointsByUser.set(u.id, stitched);
+            return;
           }
           const { data: byDate } = await supabaseAdmin.storage
             .from('fuel-receipts')
