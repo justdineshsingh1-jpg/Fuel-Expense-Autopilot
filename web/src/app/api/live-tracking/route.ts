@@ -47,6 +47,13 @@ function getTodayIstIso(): string {
   return new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
 }
 
+function toIstDateIso(isoStr?: string | null): string {
+  if (!isoStr) return '';
+  const ms = new Date(isoStr).getTime();
+  if (Number.isNaN(ms)) return '';
+  return new Date(ms + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
+}
+
 function mergeWaypoints(
   base: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>,
   extra: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>
@@ -97,7 +104,7 @@ export async function GET(request: Request) {
       });
     }
 
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const sixteenHoursAgo = new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString();
 
     let usersQuery = supabaseAdmin
       .from('users')
@@ -119,8 +126,10 @@ export async function GET(request: Request) {
     }
 
     if (isToday) {
+      // Today view: include all shifts logged today PLUS only genuinely active overnight shifts (<16h),
+      // never yesterday's already-ended shifts.
       tripsQuery = tripsQuery.or(
-        `approval_status.eq.active,log_date.eq.${targetDate},created_at.gte.${twentyFourHoursAgo}`
+        `log_date.eq.${targetDate},and(approval_status.eq.active,created_at.gte.${sixteenHoursAgo})`
       );
     } else {
       tripsQuery = tripsQuery.eq('log_date', targetDate);
@@ -192,7 +201,9 @@ export async function GET(request: Request) {
       if (u.is_active === false) return false;
       if (u.role === 'field_agent') return true;
       if (activeTripByUser.has(u.id) || latestTripByUser.has(u.id)) return true;
-      if (isToday && liveMap[u.id]?.lat && liveMap[u.id]?.lng) return true;
+      if (isToday && toIstDateIso(liveMap[u.id]?.timestamp) === targetDate && liveMap[u.id]?.lat && liveMap[u.id]?.lng) {
+        return true;
+      }
       return false;
     });
 
@@ -250,7 +261,11 @@ export async function GET(request: Request) {
       users.map(async (u: any) => {
         const activeTrip = activeTripByUser.get(u.id);
         const lastTrip = activeTrip || latestTripByUser.get(u.id) || null;
-        const liveSnap = isToday ? liveMap[u.id] || null : null;
+        const rawSnap = isToday ? liveMap[u.id] || null : null;
+        const snapIstDate = toIstDateIso(rawSnap?.timestamp);
+        const snapMatchesActive = Boolean(activeTrip && rawSnap?.trip_id && rawSnap.trip_id === activeTrip.id);
+        const liveSnap =
+          rawSnap && (snapIstDate === targetDate || snapMatchesActive) ? rawSnap : null;
         const lastAlert = latestAlertByUser.get(u.id) || null;
 
         let wps = activeWaypointsByUser.get(u.id) || [];
