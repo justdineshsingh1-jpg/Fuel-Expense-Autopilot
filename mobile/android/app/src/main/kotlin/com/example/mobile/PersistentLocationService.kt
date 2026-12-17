@@ -22,7 +22,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -107,7 +106,7 @@ class PersistentLocationService : Service(), SensorEventListener {
     private lateinit var fusedClient: FusedLocationProviderClient
     private var locationCallback: LocationCallback? = null
     private var sensorManager: SensorManager? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var isStationaryLowPowerGps: Boolean = false
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -141,10 +140,19 @@ class PersistentLocationService : Service(), SensorEventListener {
         override fun run() {
             if (!watchdogRunning || !TrackerEngine.isActive(applicationContext)) return
             val now = System.currentTimeMillis()
-            val elapsedLoc = now - lastLocationReceivedMs
-            if (elapsedLoc >= 15_000L) {
-                requestSingleFreshFix()
+
+            // Switch to ultra-low-power BALANCED GPS when stationary > 90s so GNSS chip sleeps
+            val secSinceMotion = if (TrackerEngine.lastConfirmedMotionMs > 0L) {
+                (now - TrackerEngine.lastConfirmedMotionMs) / 1000L
+            } else {
+                999L
             }
+            val shouldUseLowPower = TrackerEngine.isMotionListening && secSinceMotion >= 90L &&
+                (now - lastLocationReceivedMs) >= 60_000L
+            if (shouldUseLowPower != isStationaryLowPowerGps) {
+                applyLocationRequest(lowPower = shouldUseLowPower)
+            }
+
             // Send lightweight Admin Panel heartbeat & route sync every 2 minutes while online
             if (now - lastHeartbeatMs >= 120_000L && isNetworkAvailable(applicationContext)) {
                 lastHeartbeatMs = now
@@ -153,7 +161,7 @@ class PersistentLocationService : Service(), SensorEventListener {
                 TrackerEngine.sendHeartbeatAsync(applicationContext)
                 TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
             }
-            watchdogHandler.postDelayed(this, 15_000L)
+            watchdogHandler.postDelayed(this, 60_000L)
         }
     }
 
@@ -261,16 +269,6 @@ class PersistentLocationService : Service(), SensorEventListener {
                 "Phone restricted background GPS (${e.javaClass.simpleName}). Agent notified to reopen app."
             )
         }
-
-        try {
-            if (wakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FuelApp::TrackingWakeLock").apply {
-                    setReferenceCounted(false)
-                    acquire(16 * 60 * 60 * 1000L)
-                }
-            }
-        } catch (_: Exception) {}
     }
 
     private fun buildLaunchPendingIntent(): PendingIntent? {
@@ -386,12 +384,13 @@ class PersistentLocationService : Service(), SensorEventListener {
         warmupSamples = 0
         gravity[0] = 0f; gravity[1] = 0f; gravity[2] = 0f
 
+        // 2.5 Hz hardware-batched sampling (1.5s FIFO latency) cuts sensor CPU wakeups by >80%
         sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sm.registerListener(this, it, 400_000, 1_500_000)
             TrackerEngine.isMotionListening = true
         }
         sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)?.let {
-            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 1_500_000)
         }
     }
 
@@ -405,27 +404,27 @@ class PersistentLocationService : Service(), SensorEventListener {
             return
         }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 6000L)
-            .setMinUpdateIntervalMillis(4000L)
-            .setMinUpdateDistanceMeters(8f)
-            .setWaitForAccurateLocation(false)
-            .build()
-
         locationCallback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 for (loc in result.locations) {
                     lastLocationReceivedMs = System.currentTimeMillis()
+                    if (isStationaryLowPowerGps && (loc.hasSpeed() && loc.speed >= 1.5f)) {
+                        applyLocationRequest(lowPower = false)
+                    }
                     val added = TrackerEngine.onNewLocation(applicationContext, loc)
                     if (added) {
+                        if (isStationaryLowPowerGps) {
+                            applyLocationRequest(lowPower = false)
+                        }
                         val b = Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName)
                         sendBroadcast(b)
                         val now = System.currentTimeMillis()
-                        if (now - lastLivePingMs >= 30_000L && isNetworkAvailable(applicationContext)) {
+                        if (now - lastLivePingMs >= 60_000L && isNetworkAvailable(applicationContext)) {
                             lastLivePingMs = now
                             lastHeartbeatMs = now
                             TrackerEngine.sendHeartbeatAsync(applicationContext)
                         }
-                        if (now - lastRouteSyncMs >= 45_000L && isNetworkAvailable(applicationContext)) {
+                        if (now - lastRouteSyncMs >= 90_000L && isNetworkAvailable(applicationContext)) {
                             lastRouteSyncMs = now
                             TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
                         }
@@ -434,11 +433,38 @@ class PersistentLocationService : Service(), SensorEventListener {
             }
         }
 
+        applyLocationRequest(lowPower = false)
+        lastLocationReceivedMs = System.currentTimeMillis()
+    }
+
+    private fun applyLocationRequest(lowPower: Boolean) {
+        val cb = locationCallback ?: return
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        isStationaryLowPowerGps = lowPower
+        val request = if (lowPower) {
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 60_000L)
+                .setMinUpdateIntervalMillis(30_000L)
+                .setMinUpdateDistanceMeters(30f)
+                .setMaxUpdateDelayMillis(90_000L)
+                .setWaitForAccurateLocation(false)
+                .build()
+        } else {
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000L)
+                .setMinUpdateIntervalMillis(6_000L)
+                .setMinUpdateDistanceMeters(12f)
+                .setMaxUpdateDelayMillis(15_000L)
+                .setWaitForAccurateLocation(false)
+                .build()
+        }
+
         try {
-            fusedClient.requestLocationUpdates(request, locationCallback!!, Looper.getMainLooper())
-            lastLocationReceivedMs = System.currentTimeMillis()
+            fusedClient.removeLocationUpdates(cb)
+            fusedClient.requestLocationUpdates(request, cb, Looper.getMainLooper())
         } catch (se: SecurityException) {
-            Log.e(TAG, "requestLocationUpdates security error: ${se.message}")
+            Log.e(TAG, "applyLocationRequest security error: ${se.message}")
         }
     }
 
@@ -474,13 +500,14 @@ class PersistentLocationService : Service(), SensorEventListener {
     private fun startWatchdog() {
         if (watchdogRunning) return
         watchdogRunning = true
-        watchdogHandler.postDelayed(watchdogRunnable, 15_000L)
+        watchdogHandler.postDelayed(watchdogRunnable, 60_000L)
     }
 
     private fun cleanupListeners() {
         watchdogRunning = false
         watchdogHandler.removeCallbacks(watchdogRunnable)
         watchdogHandler.removeCallbacks(offlineCheckRunnable)
+        isStationaryLowPowerGps = false
         networkCallback?.let {
             try {
                 connectivityManager?.unregisterNetworkCallback(it)
@@ -497,12 +524,6 @@ class PersistentLocationService : Service(), SensorEventListener {
             sensorManager?.unregisterListener(this)
         } catch (_: Exception) {}
         TrackerEngine.isMotionListening = false
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-            wakeLock = null
-        } catch (_: Exception) {}
     }
 
     private fun stopTrackingCleanly() {
@@ -528,6 +549,9 @@ class PersistentLocationService : Service(), SensorEventListener {
         val now = System.currentTimeMillis()
         if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
             TrackerEngine.recordStepEvent(now)
+            if (isStationaryLowPowerGps) {
+                applyLocationRequest(lowPower = false)
+            }
             return
         }
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
@@ -542,13 +566,15 @@ class PersistentLocationService : Service(), SensorEventListener {
                 gravity[2] = alpha * gravity[2] + (1f - alpha) * event.values[2]
             }
             warmupSamples++
-            if (warmupSamples <= 6) return
+            if (warmupSamples <= 4) return
 
             val lx = event.values[0] - gravity[0]
             val ly = event.values[1] - gravity[1]
             val lz = event.values[2] - gravity[2]
             val linearMag = sqrt((lx * lx + ly * ly + lz * lz).toDouble())
-            TrackerEngine.recordAccelSpike(now, linearMag)
+            if (TrackerEngine.recordAccelSpike(now, linearMag) && isStationaryLowPowerGps) {
+                applyLocationRequest(lowPower = false)
+            }
         }
     }
 

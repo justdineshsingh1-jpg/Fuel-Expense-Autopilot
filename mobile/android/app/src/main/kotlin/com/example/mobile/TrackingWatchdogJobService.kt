@@ -112,7 +112,7 @@ class TrackingWatchdogJobService : JobService() {
         return try {
             val fused = LocationServices.getFusedLocationProviderClient(ctx)
             val cts = CancellationTokenSource()
-            fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
+            fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
                 .addOnSuccessListener { loc ->
                     if (loc != null) {
                         TrackerEngine.onNewLocation(ctx, loc, confirmSingleMacroFix = true)

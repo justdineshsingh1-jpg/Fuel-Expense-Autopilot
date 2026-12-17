@@ -146,7 +146,7 @@ object TrackerEngine {
         }
     }
 
-    fun recordAccelSpike(nowMs: Long, linearMag: Double) {
+    fun recordAccelSpike(nowMs: Long, linearMag: Double): Boolean {
         lastSensorEventMs = nowMs
         if (linearMag > 0.50) {
             if (nowMs - lastMotionSpikeMs < 2500L) {
@@ -156,15 +156,17 @@ object TrackerEngine {
                 motionWindowStartMs = nowMs
             }
             lastMotionSpikeMs = nowMs
-            if (consecutiveSpikeCount >= 6 && (nowMs - motionWindowStartMs) >= 3500L) {
+            if (consecutiveSpikeCount >= 4 && (nowMs - motionWindowStartMs) >= 2500L) {
                 lastConfirmedMotionMs = nowMs
+                return true
             }
         }
+        return false
     }
 
     fun getMotionStateMap(): Map<String, Any> {
         val now = System.currentTimeMillis()
-        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 15000L
+        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 25000L
         val secondsSinceMotion = if (lastConfirmedMotionMs > 0L) {
             ((now - lastConfirmedMotionMs) / 1000L).toInt()
         } else {
@@ -194,7 +196,7 @@ object TrackerEngine {
         if (lat == 0.0 || lng == 0.0 || acc > 120f) return false
 
         val now = System.currentTimeMillis()
-        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 15000L
+        val sensorFresh = isMotionListening && lastSensorEventMs > 0L && (now - lastSensorEventMs) < 25000L
         val secondsSinceMotion = if (lastConfirmedMotionMs > 0L) ((now - lastConfirmedMotionMs) / 1000L) else 9999L
         val recentSteps: Int
         synchronized(lock) {

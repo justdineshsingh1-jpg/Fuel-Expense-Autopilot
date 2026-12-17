@@ -131,9 +131,19 @@ class LocationService {
 
   Future<Position?> getCurrentPositionSafe() async {
     try {
+      final lastKnown = await Geolocator.getLastKnownPosition();
+      if (lastKnown != null) {
+        final ageInSec = DateTime.now().difference(lastKnown.timestamp).inSeconds.abs();
+        if (ageInSec < 25 && lastKnown.accuracy <= 35.0) {
+          return lastKnown;
+        }
+      }
+    } catch (_) {}
+
+    try {
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 6),
+        timeLimit: const Duration(seconds: 5),
       );
       if (pos.accuracy <= 100.0) return pos;
     } catch (_) {}
@@ -142,7 +152,7 @@ class LocationService {
       final lastKnown = await Geolocator.getLastKnownPosition();
       if (lastKnown != null) {
         final ageInSec = DateTime.now().difference(lastKnown.timestamp).inSeconds.abs();
-        if (ageInSec < 60 && lastKnown.accuracy <= 50.0) {
+        if (ageInSec < 90 && lastKnown.accuracy <= 65.0) {
           return lastKnown;
         }
       }
