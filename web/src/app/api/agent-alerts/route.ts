@@ -8,6 +8,12 @@ export const dynamic = 'force-dynamic';
 const ALERTS_PATH = 'alerts/agent_alerts.json';
 const MAX_ALERTS = 80;
 
+function getIstDateStr(isoOrDate?: string | Date | null): string {
+  const d = isoOrDate ? new Date(isoOrDate) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export interface AgentAlertRecord {
   id: string;
   user_id: string;
@@ -69,9 +75,12 @@ export async function GET(request: Request) {
       .gte('created_at', sixteenHoursAgo);
 
     const liveOfflineAlerts: AgentAlertRecord[] = [];
+    const activeTripIds = new Set<string>();
     const nowMs = Date.now();
+    const todayIst = getIstDateStr(new Date());
 
     for (const t of activeTrips || []) {
+      activeTripIds.add(t.id);
       const lastPingStr = t.updated_at || t.created_at;
       const lastPingMs = lastPingStr ? new Date(lastPingStr).getTime() : 0;
       const elapsedMins = Math.floor((nowMs - lastPingMs) / 60000);
@@ -96,7 +105,15 @@ export async function GET(request: Request) {
       }
     }
 
-    const combined = [...liveOfflineAlerts, ...stored].filter((a) =>
+    // Scope notifications to today's IST alerts (or any alert tied to a still-active shift)
+    // so previous days' ended-shift alerts never remain unread or flood the bell counter.
+    const relevantStored = stored.filter((a) => {
+      const alertDayIst = getIstDateStr(a.timestamp);
+      const isActiveShiftAlert = Boolean(a.trip_id && activeTripIds.has(a.trip_id));
+      return alertDayIst === todayIst || isActiveShiftAlert;
+    });
+
+    const combined = [...liveOfflineAlerts, ...relevantStored].filter((a) =>
       allowedSet ? allowedSet.has(a.user_id) : true
     );
     const unreadCount = combined.filter((a) => !a.read).length;
@@ -198,16 +215,21 @@ export async function POST(request: Request) {
     };
 
     const existing = await loadStoredAlerts();
-    // Deduplicate bursts of identical alerts from the same agent within 60 seconds
-    const isDuplicate = existing.some(
-      (a) =>
-        a.user_id === userId &&
-        a.event_type === newAlert.event_type &&
-        Math.abs(new Date(newAlert.timestamp).getTime() - new Date(a.timestamp).getTime()) < 60000
-    );
+    const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+    const recentExisting = existing.filter((a) => {
+      const tMs = new Date(a.timestamp).getTime();
+      return Number.isFinite(tMs) && tMs >= cutoffMs;
+    });
+
+    // Deduplicate consecutive identical alerts for the same agent within 15 minutes
+    const latestForUser = recentExisting.find((a) => a.user_id === userId);
+    const isDuplicate =
+      latestForUser &&
+      latestForUser.event_type === newAlert.event_type &&
+      Math.abs(new Date(newAlert.timestamp).getTime() - new Date(latestForUser.timestamp).getTime()) < 15 * 60 * 1000;
 
     if (!isDuplicate) {
-      await saveStoredAlerts([newAlert, ...existing]);
+      await saveStoredAlerts([newAlert, ...recentExisting]);
     }
 
     return NextResponse.json({ ok: true, alert: newAlert });
@@ -219,10 +241,20 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const body = await request.json();
+    const viewerId = body.viewerId?.toString() || null;
+    const viewerRole = body.viewerRole?.toString() || null;
+    const allowedIds = await getAllowedUserIdsForViewer(viewerId, viewerRole);
+    const allowedSet = allowedIds ? new Set(allowedIds) : null;
+
     const existing = await loadStoredAlerts();
+    const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+    const recentExisting = existing.filter((a) => {
+      const tMs = new Date(a.timestamp).getTime();
+      return Number.isFinite(tMs) && tMs >= cutoffMs;
+    });
     const updated = body.markAllRead
-      ? existing.map((a) => ({ ...a, read: true }))
-      : existing.map((a) => (a.id === body.id ? { ...a, read: true } : a));
+      ? recentExisting.map((a) => (allowedSet && !allowedSet.has(a.user_id) ? a : { ...a, read: true }))
+      : recentExisting.map((a) => (a.id === body.id ? { ...a, read: true } : a));
 
     await saveStoredAlerts(updated);
     return NextResponse.json({ ok: true });

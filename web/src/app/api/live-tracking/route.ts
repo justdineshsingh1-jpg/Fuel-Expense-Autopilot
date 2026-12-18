@@ -297,10 +297,10 @@ export async function GET(request: Request) {
         if (isToday && liveSnap) {
           const sameTrip = lastTrip
             ? !liveSnap.trip_id || liveSnap.trip_id === lastTrip.id
-            : liveSnap.event_type !== 'presence' || !liveSnap.trip_id;
+            : liveSnap.event_type !== 'presence';
           if (sameTrip && Array.isArray(liveSnap.trail) && liveSnap.trail.length > 0) {
             wps = mergeWaypoints(wps, liveSnap.trail);
-          } else if (sameTrip && liveSnap.lat && liveSnap.lng) {
+          } else if (liveSnap.lat && liveSnap.lng) {
             wps = mergeWaypoints(wps, [
               {
                 lat: Number(liveSnap.lat),

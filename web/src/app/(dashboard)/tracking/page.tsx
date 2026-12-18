@@ -534,8 +534,19 @@ export default function AgentLocationDashboardPage() {
                 <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
                   <span className="text-[11px] text-gray-500 block">Odometer Reading</span>
                   <span className="font-bold text-gray-900 text-xs">
-                    {focusedAgent.startReading !== null ? focusedAgent.startReading : '—'} →{' '}
-                    {focusedAgent.endReading !== null ? focusedAgent.endReading : 'Active'}
+                    {focusedAgent.isShiftActive ? (
+                      <>
+                        {focusedAgent.startReading !== null ? focusedAgent.startReading : '—'} →{' '}
+                        {focusedAgent.endReading !== null ? focusedAgent.endReading : 'Active'}
+                      </>
+                    ) : focusedAgent.startReading !== null || focusedAgent.endReading !== null ? (
+                      <>
+                        {focusedAgent.startReading !== null ? focusedAgent.startReading : '—'} →{' '}
+                        {focusedAgent.endReading !== null ? focusedAgent.endReading : '—'}
+                      </>
+                    ) : (
+                      'No active shift'
+                    )}
                   </span>
                   <span className="text-[10px] text-gray-500 block">
                     Start: {formatClock(focusedAgent.startTime)}

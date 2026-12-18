@@ -29,6 +29,7 @@ export function TopBar() {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const dismissedLiveIdsRef = useRef<Set<string>>(new Set());
   const isInitialLoadRef = useRef(true);
 
   const handleLogout = () => {
@@ -57,7 +58,10 @@ export function TopBar() {
         const res = await fetch(`/api/agent-alerts?${qs.toString()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        const list: AgentAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+        const rawList: AgentAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+        const list = rawList.map((a) =>
+          a.isLive && dismissedLiveIdsRef.current.has(a.id) ? { ...a, read: true } : a
+        );
 
         // Show live popup toast for newly arrived unread app_closed / agent_offline events
         if (!isInitialLoadRef.current) {
@@ -73,7 +77,7 @@ export function TopBar() {
         list.forEach((a) => seenAlertIdsRef.current.add(a.id));
 
         setAlerts(list);
-        setUnreadCount(typeof data.unreadCount === 'number' ? data.unreadCount : list.filter((a) => !a.read).length);
+        setUnreadCount(list.filter((a) => !a.read).length);
       } catch (_) {}
     };
 
@@ -83,14 +87,21 @@ export function TopBar() {
   }, [user]);
 
   const markAllRead = async () => {
+    alerts.forEach((a) => {
+      if (a.isLive) dismissedLiveIdsRef.current.add(a.id);
+    });
+    setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+    setUnreadCount(0);
     try {
       await fetch('/api/agent-alerts', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ markAllRead: true }),
+        body: JSON.stringify({
+          markAllRead: true,
+          viewerId: user?.id,
+          viewerRole: user?.role,
+        }),
       });
-      setAlerts((prev) => prev.map((a) => (a.isLive ? a : { ...a, read: true })));
-      setUnreadCount(alerts.filter((a) => a.isLive).length);
     } catch (_) {}
   };
 
@@ -170,7 +181,7 @@ export function TopBar() {
                     <h3 className="text-sm font-bold text-gray-900">Agent Status Alerts</h3>
                     <p className="text-xs text-gray-500">Offline & app-closure notifications</p>
                   </div>
-                  {alerts.some((a) => !a.read && !a.isLive) && (
+                  {unreadCount > 0 && (
                     <button
                       onClick={markAllRead}
                       className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
