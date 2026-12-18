@@ -30,6 +30,13 @@ function approxMeters(lat1: number, lng1: number, lat2: number, lng2: number): n
   return Math.sqrt(dLat * dLat + dLng * dLng);
 }
 
+function toIstDateIso(isoStr?: string | null): string {
+  if (!isoStr) return '';
+  const ms = new Date(isoStr).getTime();
+  if (Number.isNaN(ms)) return '';
+  return new Date(ms + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
+}
+
 export async function loadLivePositionsMap(): Promise<Record<string, LivePositionSnapshot>> {
   try {
     const { data, error } = await supabaseAdmin.storage
@@ -53,10 +60,17 @@ export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promis
     const existing = await loadLivePositionsMap();
     const prev = existing[snapshot.user_id];
 
-    const sameTrip =
-      prev &&
-      ((snapshot.trip_id && prev.trip_id === snapshot.trip_id) ||
-        (!snapshot.trip_id && !prev.trip_id));
+    const isStartingNew = snapshot.event_type === 'shift_start';
+    const hasTrip = Boolean(snapshot.trip_id);
+    const sameIstDate = prev?.timestamp
+      ? toIstDateIso(prev.timestamp) === toIstDateIso(snapshot.timestamp)
+      : false;
+    const sameTrip = Boolean(
+      !isStartingNew &&
+        prev &&
+        ((hasTrip && prev.trip_id === snapshot.trip_id) ||
+          (!hasTrip && !prev.trip_id && sameIstDate))
+    );
     const prevTrail: LiveTrailPoint[] = sameTrip && Array.isArray(prev.trail) ? prev.trail : [];
 
     const nextTrail = [...prevTrail];
@@ -72,15 +86,17 @@ export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promis
     }
     const cappedTrail = nextTrail.length > 1500 ? nextTrail.slice(nextTrail.length - 1500) : nextTrail;
 
+    // Never inherit distance_km or trip_id from an ended/yesterday shift during a presence check-in
     existing[snapshot.user_id] = {
-      ...prev,
       ...snapshot,
-      trip_id: snapshot.trip_id || prev?.trip_id || null,
+      trip_id: snapshot.trip_id || null,
       distance_km:
         snapshot.distance_km !== undefined && snapshot.distance_km !== null
           ? snapshot.distance_km
-          : prev?.distance_km ?? null,
-      address: snapshot.address || prev?.address || null,
+          : sameTrip
+            ? prev?.distance_km ?? 0
+            : 0,
+      address: snapshot.address || (sameTrip ? prev?.address : null) || null,
       trail: cappedTrail,
     };
 

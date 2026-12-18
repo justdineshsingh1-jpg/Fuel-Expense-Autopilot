@@ -295,7 +295,9 @@ export async function GET(request: Request) {
 
         // Merge live breadcrumb trail captured by background pings when available
         if (isToday && liveSnap) {
-          const sameTrip = !lastTrip || !liveSnap.trip_id || liveSnap.trip_id === lastTrip.id;
+          const sameTrip = lastTrip
+            ? !liveSnap.trip_id || liveSnap.trip_id === lastTrip.id
+            : liveSnap.event_type !== 'presence' || !liveSnap.trip_id;
           if (sameTrip && Array.isArray(liveSnap.trail) && liveSnap.trail.length > 0) {
             wps = mergeWaypoints(wps, liveSnap.trail);
           } else if (sameTrip && liveSnap.lat && liveSnap.lng) {
@@ -401,8 +403,16 @@ export async function GET(request: Request) {
           lastTrip?.end_reading !== undefined && lastTrip?.end_reading !== null
             ? Number(lastTrip.end_reading)
             : null;
+        // Only trust liveSnap.distance_km when tied to an actual trip row OR multi-point trail;
+        // prevents idle app-login presence pings from displaying stale distance carried from a prior shift.
+        const canTrustLiveSnapDistance =
+          Boolean(lastTrip && (!liveSnap?.trip_id || liveSnap.trip_id === lastTrip.id)) ||
+          wps.length >= 2;
+        const liveSnapDist = canTrustLiveSnapDistance ? Number(liveSnap?.distance_km ?? 0) : 0;
+
         const gpsDistKm = Math.max(
-          Number(liveSnap?.distance_km ?? lastTrip?.osrm_calculated_km ?? lastTrip?.osrm_distance_km ?? 0),
+          liveSnapDist,
+          Number(lastTrip?.osrm_calculated_km ?? lastTrip?.osrm_distance_km ?? 0),
           polylineKm
         );
         const claimedKm = Number(
