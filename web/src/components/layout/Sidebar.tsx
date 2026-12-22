@@ -1,10 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuthStore, useUIStore } from '@/lib/store';
-import { isFullAdminRole } from '@/lib/constants';
+import { canAccessAttendance, isFullAdminRole } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import { 
   LayoutDashboard, 
@@ -16,19 +16,36 @@ import {
   Users,
   Settings,
   ChevronLeft,
+  ChevronDown,
   History,
   Fuel,
   Database,
-  MapPin
+  MapPin,
+  CalendarCheck2
 } from 'lucide-react';
 
 export function Sidebar() {
   const pathname = usePathname();
   const { user } = useAuthStore();
   const { sidebarOpen, toggleSidebar } = useUIStore();
+  const [attendanceOpen, setAttendanceOpen] = useState(true);
   const closeSidebar = () => { if (sidebarOpen) toggleSidebar(); };
 
   if (!user) return null;
+
+  const attendanceSubItems = [
+    { name: 'Attendance Dashboard', href: '/attendance' },
+    { name: 'Live Attendance', href: '/attendance/live' },
+    { name: 'Daily Attendance', href: '/attendance/daily' },
+    { name: 'Monthly Attendance', href: '/attendance/monthly' },
+    { name: 'Office (Biometric) Logs', href: '/attendance/biometric' },
+    { name: 'Field Staff Attendance', href: '/attendance/field' },
+    { name: 'Leave Management', href: '/attendance/leaves' },
+    { name: 'Attendance Corrections', href: '/attendance/corrections' },
+    { name: 'Reports (Excel / PDF)', href: '/attendance/reports' },
+  ];
+
+  const isAttendancePath = pathname === '/attendance' || pathname.startsWith('/attendance/');
 
   const roleMenus: Record<string, Array<{ name: string; href: string; icon: any }>> = {
     field_agent: [
@@ -112,21 +129,68 @@ export function Sidebar() {
       <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
         {menuItems.map((item) => {
           const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          const insertAttendanceAfter =
+            canAccessAttendance(user.role) && item.href === '/dashboard';
           return (
-            <Link
-              key={item.name}
-              onClick={closeSidebar}
-              href={item.href}
-              className={cn(
-                "group flex items-center rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                isActive 
-                  ? "bg-primary text-white" 
-                  : "hover:bg-slate-800 hover:text-white"
+            <React.Fragment key={item.name}>
+              <Link
+                onClick={closeSidebar}
+                href={item.href}
+                className={cn(
+                  "group flex items-center rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                  isActive
+                    ? "bg-primary text-white"
+                    : "hover:bg-slate-800 hover:text-white"
+                )}
+              >
+                <item.icon className={cn("mr-3 h-5 w-5 shrink-0", isActive ? "text-white" : "text-slate-400 group-hover:text-white")} />
+                {item.name}
+              </Link>
+
+              {insertAttendanceAfter && (
+                <div className="pt-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setAttendanceOpen((o) => !o)}
+                    className={cn(
+                      "w-full flex items-center justify-between rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                      isAttendancePath
+                        ? "bg-blue-600 text-white"
+                        : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                    )}
+                  >
+                    <span className="flex items-center">
+                      <CalendarCheck2 className={cn("mr-3 h-5 w-5 shrink-0", isAttendancePath ? "text-white" : "text-slate-400")} />
+                      Attendance Management
+                    </span>
+                    <ChevronDown className={cn("h-4 w-4 transition-transform", attendanceOpen ? "rotate-180" : "")} />
+                  </button>
+                  {attendanceOpen && (
+                    <div className="mt-1 ml-3 pl-3 border-l border-slate-700/80 space-y-0.5">
+                      {attendanceSubItems.map((sub) => {
+                        const subActive = pathname === sub.href;
+                        return (
+                          <Link
+                            key={sub.href}
+                            href={sub.href}
+                            onClick={closeSidebar}
+                            className={cn(
+                              "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                              subActive
+                                ? "bg-slate-800 text-white font-semibold"
+                                : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
+                            )}
+                          >
+                            <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", subActive ? "bg-blue-400" : "bg-slate-600")} />
+                            {sub.name}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
-            >
-              <item.icon className={cn("mr-3 h-5 w-5 shrink-0", isActive ? "text-white" : "text-slate-400 group-hover:text-white")} />
-              {item.name}
-            </Link>
+            </React.Fragment>
           );
         })}
       </nav>

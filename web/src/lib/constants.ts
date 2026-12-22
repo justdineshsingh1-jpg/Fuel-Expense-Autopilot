@@ -11,6 +11,10 @@ export function isFullAdminRole(role?: string | null): boolean {
   return role === 'managing_director' || role === 'developer';
 }
 
+export function canAccessAttendance(role?: string | null): boolean {
+  return role === 'developer' || role === 'managing_director' || role === 'accounts';
+}
+
 export const STATUS_LABELS: Record<string, string> = {
   active: 'Active Shift',
   draft: 'Draft',
