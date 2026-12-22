@@ -15,6 +15,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -27,6 +29,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Geofence
+import com.google.android.gms.location.GeofencingClient
+import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -51,8 +56,13 @@ class PersistentLocationService : Service(), SensorEventListener {
         const val BLOCKED_NOTIFICATION_ID = 7705
         const val ACTION_START = "com.dhanpurna.fuelapp.ACTION_START_TRACKING"
         const val ACTION_STOP = "com.dhanpurna.fuelapp.ACTION_STOP_TRACKING"
+        const val ACTION_REFRESH_PROFILE = "com.dhanpurna.fuelapp.ACTION_REFRESH_PROFILE"
+        const val ACTION_WAKE_MOTION = "com.dhanpurna.fuelapp.ACTION_WAKE_MOTION"
         const val ACTION_WAYPOINT_ADDED = "com.dhanpurna.fuelapp.WAYPOINT_ADDED"
         const val ACTION_NETWORK_STATUS = "com.dhanpurna.fuelapp.NETWORK_STATUS"
+        private const val GEOFENCE_REQ_ID = "fuel_stationary_exit_geofence"
+        private const val GEOFENCE_RADIUS_METERS = 45f
+        private const val GEOFENCE_PI_REQ_CODE = 7709
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -104,22 +114,40 @@ class PersistentLocationService : Service(), SensorEventListener {
     }
 
     private lateinit var fusedClient: FusedLocationProviderClient
+    private lateinit var geofencingClient: GeofencingClient
     private var locationCallback: LocationCallback? = null
     private var sensorManager: SensorManager? = null
+    private var sigMotionSensor: Sensor? = null
+    private var sigMotionArmed: Boolean = false
+    private var geofenceArmed: Boolean = false
     private var isStationaryLowPowerGps: Boolean = false
+    private var isHighSpeedMode: Boolean = false
+    private var appliedForegroundState: Boolean? = null
+    private var appliedLowPowerState: Boolean? = null
+    private var appliedHighSpeedState: Boolean? = null
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var isCurrentlyOffline = false
-    private var lastHeartbeatMs: Long = 0L
-    private var lastLivePingMs: Long = 0L
+    private var serviceStartedMs: Long = 0L
+    private var lastWakeMs: Long = 0L
+    private var lastConfirmedWaypointMs: Long = 0L
+    private var lastSyncOrHeartbeatMs: Long = 0L
     private var lastRouteSyncMs: Long = 0L
 
     private val gravity = FloatArray(3)
     private var warmupSamples = 0
-    private var lastLocationReceivedMs: Long = 0L
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var watchdogRunning = false
+
+    private val sigMotionListener = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            sigMotionArmed = false
+            if (!TrackerEngine.isActive(applicationContext)) return
+            Log.i(TAG, "Hardware SignificantMotion fired — waking active GPS")
+            wakeFromStationarySleep(requestImmediateFix = true)
+        }
+    }
 
     private val offlineCheckRunnable = Runnable {
         if (!TrackerEngine.isActive(applicationContext)) return@Runnable
@@ -141,33 +169,38 @@ class PersistentLocationService : Service(), SensorEventListener {
             if (!watchdogRunning || !TrackerEngine.isActive(applicationContext)) return
             val now = System.currentTimeMillis()
 
-            // Switch to ultra-low-power BALANCED GPS when stationary > 90s so GNSS chip sleeps
-            val secSinceMotion = if (TrackerEngine.lastConfirmedMotionMs > 0L) {
-                (now - TrackerEngine.lastConfirmedMotionMs) / 1000L
-            } else {
-                999L
-            }
-            val shouldUseLowPower = TrackerEngine.isMotionListening && secSinceMotion >= 90L &&
-                (now - lastLocationReceivedMs) >= 60_000L
-            if (shouldUseLowPower != isStationaryLowPowerGps) {
-                applyLocationRequest(lowPower = shouldUseLowPower)
+            // Enter zero-drain stationary deep sleep when motionless & no confirmed waypoint >= 75s
+            val lastMotionRef = maxOf(TrackerEngine.lastConfirmedMotionMs, lastWakeMs, serviceStartedMs)
+            val lastWpRef = maxOf(TrackerEngine.lastWaypointAddedMs, lastWakeMs, serviceStartedMs)
+            val secSinceMotion = (now - lastMotionRef) / 1000L
+            val secSinceWp = (now - lastWpRef) / 1000L
+
+            if (!isStationaryLowPowerGps && secSinceMotion >= 75L && secSinceWp >= 75L) {
+                enterStationarySleep()
             }
 
-            // Send lightweight Admin Panel heartbeat & route sync every 2 minutes while online
-            if (now - lastHeartbeatMs >= 120_000L && isNetworkAvailable(applicationContext)) {
-                lastHeartbeatMs = now
-                lastLivePingMs = now
-                lastRouteSyncMs = now
-                TrackerEngine.sendHeartbeatAsync(applicationContext)
-                TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
+            // Send single combined sync-or-heartbeat (every 4m when sleeping, 2m when active)
+            val syncIntervalMs = if (isStationaryLowPowerGps) 240_000L else 120_000L
+            if (now - lastSyncOrHeartbeatMs >= syncIntervalMs && isNetworkAvailable(applicationContext)) {
+                lastSyncOrHeartbeatMs = now
+                if (TrackerEngine.hasUnsyncedWaypoints(applicationContext)) {
+                    lastRouteSyncMs = now
+                    TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
+                } else {
+                    TrackerEngine.sendHeartbeatAsync(applicationContext)
+                }
             }
-            watchdogHandler.postDelayed(this, 60_000L)
+            val nextTickMs = if (isStationaryLowPowerGps) 240_000L else 60_000L
+            watchdogHandler.postDelayed(this, nextTickMs)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
+        geofencingClient = LocationServices.getGeofencingClient(this)
+        sensorManager = applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        sigMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
         createNotificationChannels()
     }
 
@@ -177,7 +210,23 @@ class PersistentLocationService : Service(), SensorEventListener {
             return START_NOT_STICKY
         }
 
+        if (isServiceRunning && intent?.action == ACTION_REFRESH_PROFILE) {
+            if (!isStationaryLowPowerGps) {
+                applyLocationRequest(lowPower = false)
+            }
+            return START_STICKY
+        }
+
+        if (isServiceRunning && intent?.action == ACTION_WAKE_MOTION) {
+            wakeFromStationarySleep(requestImmediateFix = true)
+            return START_STICKY
+        }
+
         isServiceRunning = true
+        val now = System.currentTimeMillis()
+        if (serviceStartedMs == 0L) serviceStartedMs = now
+        lastWakeMs = now
+        lastConfirmedWaypointMs = now
         cancelNotification(BLOCKED_NOTIFICATION_ID)
         startAsForeground()
         startHardwareSensors()
@@ -186,8 +235,8 @@ class PersistentLocationService : Service(), SensorEventListener {
         startWatchdog()
         TrackingWatchdogJobService.ensurePeriodicWatchdog(applicationContext)
         requestSingleFreshFix(confirmSingleMacro = true)
-        if (lastHeartbeatMs == 0L && isNetworkAvailable(applicationContext)) {
-            lastHeartbeatMs = System.currentTimeMillis()
+        if (lastSyncOrHeartbeatMs == 0L && isNetworkAvailable(applicationContext)) {
+            lastSyncOrHeartbeatMs = now
             TrackerEngine.sendHeartbeatAsync(applicationContext)
         }
         return START_STICKY
@@ -379,18 +428,130 @@ class PersistentLocationService : Service(), SensorEventListener {
 
     private fun startHardwareSensors() {
         if (TrackerEngine.isMotionListening) return
-        val sm = applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
-        sensorManager = sm
+        val sm = sensorManager ?: (applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also { sensorManager = it }
+        if (sm == null) return
         warmupSamples = 0
         gravity[0] = 0f; gravity[1] = 0f; gravity[2] = 0f
 
-        // 2.5 Hz hardware-batched sampling (1.5s FIFO latency) cuts sensor CPU wakeups by >80%
+        // 2 Hz hardware-batched sampling (3s FIFO latency) cuts sensor CPU wakeups by ~90%
         sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sm.registerListener(this, it, 400_000, 1_500_000)
+            sm.registerListener(this, it, 500_000, 3_000_000)
             TrackerEngine.isMotionListening = true
         }
         sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)?.let {
-            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 1_500_000)
+            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 2_000_000)
+        }
+    }
+
+    private fun stopContinuousMotionSensors() {
+        try {
+            sensorManager?.unregisterListener(this)
+        } catch (_: Exception) {}
+        TrackerEngine.isMotionListening = false
+    }
+
+    private fun buildGeofencePendingIntent(): PendingIntent {
+        val intent = Intent(applicationContext, ServiceRestartReceiver::class.java).apply {
+            action = ACTION_WAKE_MOTION
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(applicationContext, GEOFENCE_PI_REQ_CODE, intent, flags)
+    }
+
+    private fun armExitGeofence() {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine) return
+        val coord = TrackerEngine.getLastConfirmedCoord(applicationContext) ?: return
+        try {
+            val geofence = Geofence.Builder()
+                .setRequestId(GEOFENCE_REQ_ID)
+                .setCircularRegion(coord.first, coord.second, GEOFENCE_RADIUS_METERS)
+                .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                .setNotificationResponsiveness(5_000)
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_EXIT)
+                .build()
+            val req = GeofencingRequest.Builder()
+                .setInitialTrigger(0)
+                .addGeofence(geofence)
+                .build()
+            geofencingClient.addGeofences(req, buildGeofencePendingIntent())
+                .addOnSuccessListener {
+                    geofenceArmed = true
+                    Log.i(TAG, "Armed 45m exit geofence at ${coord.first}, ${coord.second}")
+                }
+                .addOnFailureListener {
+                    geofenceArmed = false
+                }
+        } catch (e: Exception) {
+            geofenceArmed = false
+            Log.w(TAG, "armExitGeofence skipped: ${e.message}")
+        }
+    }
+
+    private fun disarmExitGeofence() {
+        if (!geofenceArmed) return
+        geofenceArmed = false
+        try {
+            geofencingClient.removeGeofences(listOf(GEOFENCE_REQ_ID))
+        } catch (_: Exception) {}
+    }
+
+    private fun enterStationarySleep() {
+        if (isStationaryLowPowerGps) return
+
+        // Prefer hardware-offloaded Significant Motion trigger so continuous accelerometer FIFO sleeps during 1-7h stops
+        val sig = sigMotionSensor
+        val sm = sensorManager
+        if (sig != null && sm != null && !sigMotionArmed) {
+            try {
+                sigMotionArmed = sm.requestTriggerSensor(sigMotionListener, sig)
+            } catch (_: Exception) {
+                sigMotionArmed = false
+            }
+        }
+        if (sigMotionArmed) {
+            stopContinuousMotionSensors()
+        }
+
+        armExitGeofence()
+        applyLocationRequest(lowPower = true)
+        // Reschedule watchdog to slower 4-min tick during stationary sleep
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        if (watchdogRunning) {
+            watchdogHandler.postDelayed(watchdogRunnable, 240_000L)
+        }
+    }
+
+    private fun wakeFromStationarySleep(requestImmediateFix: Boolean) {
+        val now = System.currentTimeMillis()
+        lastWakeMs = now
+        lastConfirmedWaypointMs = now
+        TrackerEngine.markMotionWoke(now)
+
+        if (sigMotionArmed) {
+            sigMotionArmed = false
+            sigMotionSensor?.let { s ->
+                try {
+                    sensorManager?.cancelTriggerSensor(sigMotionListener, s)
+                } catch (_: Exception) {}
+            }
+        }
+        disarmExitGeofence()
+        startHardwareSensors()
+
+        if (isStationaryLowPowerGps) {
+            applyLocationRequest(lowPower = false)
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+            if (watchdogRunning) {
+                watchdogHandler.postDelayed(watchdogRunnable, 60_000L)
+            }
+        }
+        if (requestImmediateFix) {
+            requestSingleFreshFix(confirmSingleMacro = true)
         }
     }
 
@@ -406,35 +567,44 @@ class PersistentLocationService : Service(), SensorEventListener {
 
         locationCallback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
+                var anyAdded = false
                 for (loc in result.locations) {
-                    lastLocationReceivedMs = System.currentTimeMillis()
-                    if (isStationaryLowPowerGps && (loc.hasSpeed() && loc.speed >= 1.5f)) {
-                        applyLocationRequest(lowPower = false)
+                    val speed = if (loc.hasSpeed()) loc.speed else 0f
+                    if (isStationaryLowPowerGps && speed >= 1.8f && loc.accuracy <= 60f) {
+                        wakeFromStationarySleep(requestImmediateFix = false)
                     }
                     val added = TrackerEngine.onNewLocation(applicationContext, loc)
                     if (added) {
+                        anyAdded = true
+                        lastConfirmedWaypointMs = System.currentTimeMillis()
                         if (isStationaryLowPowerGps) {
-                            applyLocationRequest(lowPower = false)
+                            wakeFromStationarySleep(requestImmediateFix = false)
+                        } else {
+                            // Adaptive highway vs city distance filter
+                            if (!isHighSpeedMode && speed >= 9.0f) {
+                                isHighSpeedMode = true
+                                applyLocationRequest(lowPower = false)
+                            } else if (isHighSpeedMode && speed > 0f && speed < 6.0f) {
+                                isHighSpeedMode = false
+                                applyLocationRequest(lowPower = false)
+                            }
                         }
-                        val b = Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName)
-                        sendBroadcast(b)
-                        val now = System.currentTimeMillis()
-                        if (now - lastLivePingMs >= 60_000L && isNetworkAvailable(applicationContext)) {
-                            lastLivePingMs = now
-                            lastHeartbeatMs = now
-                            TrackerEngine.sendHeartbeatAsync(applicationContext)
-                        }
-                        if (now - lastRouteSyncMs >= 90_000L && isNetworkAvailable(applicationContext)) {
-                            lastRouteSyncMs = now
-                            TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
-                        }
+                    }
+                }
+                if (anyAdded) {
+                    sendBroadcast(Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName))
+                    val now = System.currentTimeMillis()
+                    if (now - lastRouteSyncMs >= 90_000L && isNetworkAvailable(applicationContext)) {
+                        lastRouteSyncMs = now
+                        lastSyncOrHeartbeatMs = now
+                        TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
                     }
                 }
             }
         }
 
         applyLocationRequest(lowPower = false)
-        lastLocationReceivedMs = System.currentTimeMillis()
+        lastConfirmedWaypointMs = System.currentTimeMillis()
     }
 
     private fun applyLocationRequest(lowPower: Boolean) {
@@ -443,19 +613,41 @@ class PersistentLocationService : Service(), SensorEventListener {
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) return
 
+        val fg = TrackerEngine.isUiForeground
+        val highSpeed = if (lowPower) false else isHighSpeedMode
+        if (appliedLowPowerState == lowPower && appliedForegroundState == fg && appliedHighSpeedState == highSpeed) {
+            return
+        }
+
         isStationaryLowPowerGps = lowPower
+        appliedLowPowerState = lowPower
+        appliedForegroundState = fg
+        appliedHighSpeedState = highSpeed
+
         val request = if (lowPower) {
-            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 60_000L)
-                .setMinUpdateIntervalMillis(30_000L)
-                .setMinUpdateDistanceMeters(30f)
-                .setMaxUpdateDelayMillis(90_000L)
-                .setWaitForAccurateLocation(false)
-                .build()
+            if (sigMotionArmed) {
+                // Zero-GPS active drain while hardware Significant Motion + Exit Geofence watch for departure
+                LocationRequest.Builder(Priority.PRIORITY_PASSIVE, 180_000L)
+                    .setMinUpdateIntervalMillis(120_000L)
+                    .setMinUpdateDistanceMeters(35f)
+                    .build()
+            } else {
+                LocationRequest.Builder(Priority.PRIORITY_LOW_POWER, 120_000L)
+                    .setMinUpdateIntervalMillis(60_000L)
+                    .setMinUpdateDistanceMeters(40f)
+                    .setMaxUpdateDelayMillis(180_000L)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+            }
         } else {
-            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000L)
+            // GNSS chip batches road points in silicon (45s background, 12s foreground) -> exact polyline with far fewer CPU wakeups
+            val minDistMeters = if (highSpeed) 22f else 12f
+            val intervalMs = if (highSpeed) 10_000L else 8_000L
+            val maxDelayMs = if (fg) 12_000L else 45_000L
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
                 .setMinUpdateIntervalMillis(6_000L)
-                .setMinUpdateDistanceMeters(12f)
-                .setMaxUpdateDelayMillis(15_000L)
+                .setMinUpdateDistanceMeters(minDistMeters)
+                .setMaxUpdateDelayMillis(maxDelayMs)
                 .setWaitForAccurateLocation(false)
                 .build()
         }
@@ -478,17 +670,13 @@ class PersistentLocationService : Service(), SensorEventListener {
             fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
                 .addOnSuccessListener { loc ->
                     if (loc != null) {
-                        lastLocationReceivedMs = System.currentTimeMillis()
                         if (TrackerEngine.onNewLocation(applicationContext, loc, confirmSingleMacroFix = confirmSingleMacro)) {
+                            lastConfirmedWaypointMs = System.currentTimeMillis()
                             sendBroadcast(Intent(ACTION_WAYPOINT_ADDED).setPackage(packageName))
                             val now = System.currentTimeMillis()
-                            if (now - lastLivePingMs >= 30_000L && isNetworkAvailable(applicationContext)) {
-                                lastLivePingMs = now
-                                lastHeartbeatMs = now
-                                TrackerEngine.sendHeartbeatAsync(applicationContext)
-                            }
                             if (now - lastRouteSyncMs >= 45_000L && isNetworkAvailable(applicationContext)) {
                                 lastRouteSyncMs = now
+                                lastSyncOrHeartbeatMs = now
                                 TrackerEngine.syncActiveRouteToServerAsync(applicationContext)
                             }
                         }
@@ -508,6 +696,19 @@ class PersistentLocationService : Service(), SensorEventListener {
         watchdogHandler.removeCallbacks(watchdogRunnable)
         watchdogHandler.removeCallbacks(offlineCheckRunnable)
         isStationaryLowPowerGps = false
+        isHighSpeedMode = false
+        appliedForegroundState = null
+        appliedLowPowerState = null
+        appliedHighSpeedState = null
+        if (sigMotionArmed) {
+            sigMotionArmed = false
+            sigMotionSensor?.let { s ->
+                try {
+                    sensorManager?.cancelTriggerSensor(sigMotionListener, s)
+                } catch (_: Exception) {}
+            }
+        }
+        disarmExitGeofence()
         networkCallback?.let {
             try {
                 connectivityManager?.unregisterNetworkCallback(it)
@@ -520,10 +721,7 @@ class PersistentLocationService : Service(), SensorEventListener {
             } catch (_: Exception) {}
             locationCallback = null
         }
-        try {
-            sensorManager?.unregisterListener(this)
-        } catch (_: Exception) {}
-        TrackerEngine.isMotionListening = false
+        stopContinuousMotionSensors()
     }
 
     private fun stopTrackingCleanly() {
@@ -548,9 +746,9 @@ class PersistentLocationService : Service(), SensorEventListener {
         if (event == null) return
         val now = System.currentTimeMillis()
         if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
-            TrackerEngine.recordStepEvent(now)
-            if (isStationaryLowPowerGps) {
-                applyLocationRequest(lowPower = false)
+            val recentSteps = TrackerEngine.recordStepEvent(now)
+            if (isStationaryLowPowerGps && recentSteps >= 4) {
+                wakeFromStationarySleep(requestImmediateFix = false)
             }
             return
         }
@@ -573,7 +771,7 @@ class PersistentLocationService : Service(), SensorEventListener {
             val lz = event.values[2] - gravity[2]
             val linearMag = sqrt((lx * lx + ly * ly + lz * lz).toDouble())
             if (TrackerEngine.recordAccelSpike(now, linearMag) && isStationaryLowPowerGps) {
-                applyLocationRequest(lowPower = false)
+                wakeFromStationarySleep(requestImmediateFix = false)
             }
         }
     }

@@ -195,14 +195,32 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        TrackerEngine.isUiForeground = true
         if (TrackerEngine.isActive(applicationContext)) {
             val svcIntent = Intent(applicationContext, PersistentLocationService::class.java).apply {
-                action = PersistentLocationService.ACTION_START
+                action = if (PersistentLocationService.isServiceRunning) {
+                    PersistentLocationService.ACTION_REFRESH_PROFILE
+                } else {
+                    PersistentLocationService.ACTION_START
+                }
             }
             try {
                 ContextCompat.startForegroundService(applicationContext, svcIntent)
             } catch (_: Exception) {}
         }
+    }
+
+    override fun onPause() {
+        TrackerEngine.isUiForeground = false
+        if (TrackerEngine.isActive(applicationContext) && PersistentLocationService.isServiceRunning) {
+            val svcIntent = Intent(applicationContext, PersistentLocationService::class.java).apply {
+                action = PersistentLocationService.ACTION_REFRESH_PROFILE
+            }
+            try {
+                startService(svcIntent)
+            } catch (_: Exception) {}
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {

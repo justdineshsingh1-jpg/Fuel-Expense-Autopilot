@@ -339,8 +339,8 @@ export async function POST(request: Request) {
         return NextResponse.json({ message: "Expense noted", ...body });
       }
 
-      // A2. LIVE ACTIVE WAYPOINT SYNC (uploads intermediate polyline & live GPS without closing shift)
-      if (!body.start_reading && Array.isArray(body.waypoints)) {
+      // A2. LIVE ACTIVE WAYPOINT SYNC (supports full waypoints or bandwidth-saving delta_waypoints)
+      if (!body.start_reading && (Array.isArray(body.waypoints) || Array.isArray(body.delta_waypoints))) {
         let targetId = tripTargetId;
         const isUuid = targetId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId);
         if (!isUuid) targetId = null;
@@ -358,7 +358,47 @@ export async function POST(request: Request) {
           }
         }
 
-        const wps = body.waypoints;
+        let wps: any[] = Array.isArray(body.waypoints) ? body.waypoints : [];
+        let needsFullSync = false;
+
+        if (Array.isArray(body.delta_waypoints)) {
+          const delta: any[] = body.delta_waypoints;
+          let existingWps: any[] = [];
+          if (targetId) {
+            try {
+              const { data: existingBlob, error: dlErr } = await supabaseAdmin.storage
+                .from('fuel-receipts')
+                .download(`map_history/${targetId}.json`);
+              if (!dlErr && existingBlob) {
+                const parsed = JSON.parse(await existingBlob.text());
+                if (Array.isArray(parsed?.waypoints)) {
+                  existingWps = parsed.waypoints;
+                }
+              }
+            } catch (_) {}
+          }
+
+          const seen = new Set<string>(
+            existingWps.map((w: any) => `${w.timestamp || ''}|${Number(w.lat || 0).toFixed(6)}|${Number(w.lng || 0).toFixed(6)}`)
+          );
+          const merged = [...existingWps];
+          for (const w of delta) {
+            const lat = Number(w?.lat || 0);
+            const lng = Number(w?.lng || 0);
+            if (!lat || !lng) continue;
+            const key = `${w?.timestamp || ''}|${lat.toFixed(6)}|${lng.toFixed(6)}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(w);
+            }
+          }
+          wps = merged;
+          const expectedTotal = Number(body.total_waypoints_count || 0);
+          if (expectedTotal > 0 && merged.length < expectedTotal) {
+            needsFullSync = true;
+          }
+        }
+
         const lastWp = wps.length > 0 ? wps[wps.length - 1] : null;
         if (targetId && wps.length > 0) {
           try {
@@ -397,7 +437,12 @@ export async function POST(request: Request) {
           });
         }
 
-        return NextResponse.json({ id: targetId, synced: wps.length, approval_status: 'active' });
+        return NextResponse.json({
+          id: targetId,
+          synced: wps.length,
+          needs_full_sync: needsFullSync,
+          approval_status: 'active',
+        });
       }
 
       // B. START SHIFT: Close previous orphaned active trips to prevent clutter

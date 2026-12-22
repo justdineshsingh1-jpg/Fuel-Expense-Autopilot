@@ -37,7 +37,6 @@ class TripProvider with ChangeNotifier {
   String _fuelType = 'Petrol';
 
   StreamSubscription<dynamic>? _waypointSub;
-  int _lastSyncedServerCount = 0;
   bool _isOnline = true;
 
   // Persistence Key (stores lightweight shift metadata ONLY; waypoints live in native active_route.jsonl)
@@ -300,31 +299,10 @@ class TripProvider with ChangeNotifier {
         _ensureActiveTripInList();
         await _saveActiveTripLocally();
         notifyListeners();
-
-        // Sync active track to server immediately every 2 new waypoints so Admin Live Map stays current
-        if (_activeTripId != null &&
-            _currentWaypoints.length >= 2 &&
-            _currentWaypoints.length - _lastSyncedServerCount >= 2) {
-          _lastSyncedServerCount = _currentWaypoints.length;
-          _syncActiveWaypointsToServer();
-        }
       }
     } catch (e) {
       debugPrint('syncNativeWaypoints error: $e');
     }
-  }
-
-  Future<void> _syncActiveWaypointsToServer() async {
-    if (!_isTripActive || _activeTripId == null || _activeTripId!.startsWith('offline_')) return;
-    try {
-      await _tripService.saveTrip({
-        'trip_id': _activeTripId,
-        'user_id': _authProvider?.user?.id ?? '',
-        'approval_status': 'active',
-        'distance_km': _liveDistance,
-        'waypoints': _currentWaypoints,
-      });
-    } catch (_) {}
   }
 
   void _ensureActiveTripInList() {
@@ -642,7 +620,6 @@ class TripProvider with ChangeNotifier {
       _activeTripStartedAt = null;
       _currentWaypoints = [];
       _liveDistance = 0.0;
-      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _startReading = '0';
       _startOdometerImageUrl = '';
@@ -695,7 +672,6 @@ class TripProvider with ChangeNotifier {
       _miscBillUrl = null;
       _currentWaypoints = [];
       _liveDistance = 0.0;
-      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _isTripActive = true;
       _activeTripStartedAt = DateTime.now();
@@ -838,7 +814,6 @@ class TripProvider with ChangeNotifier {
 
       _currentWaypoints = [];
       _liveDistance = 0.0;
-      _lastSyncedServerCount = 0;
       _currentAddress = 'Locating...';
       _fuelAmount = 0.0;
       _miscAmount = 0.0;

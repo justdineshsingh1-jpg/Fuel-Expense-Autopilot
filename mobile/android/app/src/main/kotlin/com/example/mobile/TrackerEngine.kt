@@ -53,12 +53,14 @@ object TrackerEngine {
     private val alertLock = Any()
     private val networkExecutor = Executors.newSingleThreadExecutor()
 
-    // In-memory motion tracking state updated by Accelerometer / StepDetector
+    // In-memory motion tracking state updated by Accelerometer / StepDetector / SignificantMotion
     @Volatile var isMotionListening: Boolean = false
+    @Volatile var isUiForeground: Boolean = false
     @Volatile var lastSensorEventMs: Long = 0L
     @Volatile var lastMotionSpikeMs: Long = 0L
     @Volatile var motionWindowStartMs: Long = 0L
     @Volatile var lastConfirmedMotionMs: Long = 0L
+    @Volatile var lastWaypointAddedMs: Long = 0L
     @Volatile var consecutiveSpikeCount: Int = 0
     @Volatile var lastBlockedAlertMs: Long = 0L
     private val recentStepTimestamps = ArrayDeque<Long>()
@@ -95,6 +97,7 @@ object TrackerEngine {
             pendingCandidate = null
             recentStepTimestamps.clear()
             lastConfirmedMotionMs = 0L
+            lastWaypointAddedMs = 0L
             consecutiveSpikeCount = 0
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -133,17 +136,39 @@ object TrackerEngine {
         }
     }
 
-    fun recordStepEvent(nowMs: Long) {
+    fun getLastConfirmedCoord(context: Context): Pair<Double, Double>? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_HAS_LAST, false)) return null
+        val lat = Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L))
+        val lng = Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L))
+        if (lat == 0.0 || lng == 0.0) return null
+        return Pair(lat, lng)
+    }
+
+    fun markMotionWoke(nowMs: Long) {
+        lastSensorEventMs = nowMs
+        lastConfirmedMotionMs = nowMs
+    }
+
+    fun recordStepEvent(nowMs: Long): Int {
         synchronized(lock) {
             lastSensorEventMs = nowMs
             recentStepTimestamps.addLast(nowMs)
             while (recentStepTimestamps.isNotEmpty() && (nowMs - recentStepTimestamps.first()) > 20000L) {
                 recentStepTimestamps.removeFirst()
             }
-            if (recentStepTimestamps.size >= 5) {
+            if (recentStepTimestamps.size >= 4) {
                 lastConfirmedMotionMs = nowMs
             }
+            return recentStepTimestamps.size
         }
+    }
+
+    fun hasUnsyncedWaypoints(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val count = prefs.getInt(KEY_COUNT, 0)
+        val lastSynced = prefs.getInt(KEY_LAST_SYNCED_WP_COUNT, 0)
+        return count > 0 && count != lastSynced
     }
 
     fun recordAccelSpike(nowMs: Long, linearMag: Double): Boolean {
@@ -355,6 +380,7 @@ object TrackerEngine {
                 .putLong(KEY_LAST_TIME_MS, timeMs)
                 .putInt(KEY_COUNT, count)
                 .apply()
+            lastWaypointAddedMs = System.currentTimeMillis()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to append waypoint: ${e.message}")
         }
@@ -519,12 +545,16 @@ object TrackerEngine {
             }
             postJsonToUrl(ALERTS_API_URL, obj.toString())
         }
-        flushPendingAlertsAsync(appCtx)
+        val af = File(appCtx.filesDir, ALERTS_FILE_NAME)
+        if (af.exists()) {
+            flushPendingAlertsAsync(appCtx)
+        }
     }
 
     /**
-     * Uploads confirmed active GPS waypoints directly from background service to /api/trips
-     * so Admin Live Location Map renders the real-time road polyline even when UI app is closed.
+     * Uploads only newly captured delta GPS waypoints directly from background service to /api/trips
+     * (automatically falling back to a full sync if server reports missing history) so Admin Live Map
+     * renders 100% of the real-time road polyline with minimal 4G/battery usage.
      */
     fun syncActiveRouteToServerAsync(context: Context) {
         val appCtx = context.applicationContext
@@ -543,36 +573,85 @@ object TrackerEngine {
             val wps = readTrackedWaypoints(appCtx)
             if (wps.isEmpty()) return@execute
 
-            val wpArray = JSONArray()
-            for (wp in wps) {
-                val jo = JSONObject().apply {
-                    put("lat", wp["lat"])
-                    put("lng", wp["lng"])
-                    put("mode", wp["mode"] ?: "transit")
-                    put("timestamp", wp["timestamp"] ?: "")
-                    put("accuracy", wp["accuracy"] ?: 0.0)
-                    put("speed", wp["speed"] ?: 0.0)
+            val totalKm = Double.fromBits(prefs.getLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(0.0)))
+            val useDelta = lastSynced > 0 && lastSynced < wps.size
+
+            fun buildWaypointsJsonArray(slice: List<Map<String, Any>>): JSONArray {
+                val arr = JSONArray()
+                for (wp in slice) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("lat", wp["lat"])
+                            put("lng", wp["lng"])
+                            put("mode", wp["mode"] ?: "transit")
+                            put("timestamp", wp["timestamp"] ?: "")
+                            put("accuracy", wp["accuracy"] ?: 0.0)
+                            put("speed", wp["speed"] ?: 0.0)
+                        }
+                    )
                 }
-                wpArray.put(jo)
+                return arr
             }
 
-            val totalKm = Double.fromBits(prefs.getLong(KEY_TOTAL_KM, java.lang.Double.doubleToRawLongBits(0.0)))
-            val body = JSONObject().apply {
-                put("trip_id", tripId)
-                put("user_id", userId)
-                put("approval_status", "active")
-                put("distance_km", totalKm)
-                put("waypoints", wpArray)
+            if (useDelta) {
+                val deltaSlice = wps.subList(lastSynced, wps.size)
+                val deltaBody = JSONObject().apply {
+                    put("trip_id", tripId)
+                    put("user_id", userId)
+                    put("approval_status", "active")
+                    put("distance_km", totalKm)
+                    put("delta_waypoints", buildWaypointsJsonArray(deltaSlice))
+                    put("total_waypoints_count", wps.size)
+                }
+                val resp = postJsonToUrlWithResponse(TRIPS_API_URL, deltaBody.toString())
+                if (resp != null) {
+                    val needsFull = try {
+                        JSONObject(resp).optBoolean("needs_full_sync", false)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!needsFull) {
+                        prefs.edit().putInt(KEY_LAST_SYNCED_WP_COUNT, wps.size).apply()
+                        return@execute
+                    }
+                    // Server requested safety full catch-up
+                    val fullBody = JSONObject().apply {
+                        put("trip_id", tripId)
+                        put("user_id", userId)
+                        put("approval_status", "active")
+                        put("distance_km", totalKm)
+                        put("waypoints", buildWaypointsJsonArray(wps))
+                    }
+                    if (postJsonToUrl(TRIPS_API_URL, fullBody.toString())) {
+                        prefs.edit().putInt(KEY_LAST_SYNCED_WP_COUNT, wps.size).apply()
+                    }
+                }
+            } else {
+                val fullBody = JSONObject().apply {
+                    put("trip_id", tripId)
+                    put("user_id", userId)
+                    put("approval_status", "active")
+                    put("distance_km", totalKm)
+                    put("waypoints", buildWaypointsJsonArray(wps))
+                }
+                if (postJsonToUrl(TRIPS_API_URL, fullBody.toString())) {
+                    prefs.edit().putInt(KEY_LAST_SYNCED_WP_COUNT, wps.size).apply()
+                }
             }
-            if (postJsonToUrl(TRIPS_API_URL, body.toString())) {
-                prefs.edit().putInt(KEY_LAST_SYNCED_WP_COUNT, count).apply()
-            }
+        }
+        val af = File(appCtx.filesDir, ALERTS_FILE_NAME)
+        if (af.exists()) {
+            flushPendingAlertsAsync(appCtx)
         }
     }
 
     private fun postJson(jsonBody: String): Boolean = postJsonToUrl(ALERTS_API_URL, jsonBody)
 
     private fun postJsonToUrl(targetUrl: String, jsonBody: String): Boolean {
+        return postJsonToUrlWithResponse(targetUrl, jsonBody) != null
+    }
+
+    private fun postJsonToUrlWithResponse(targetUrl: String, jsonBody: String): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
@@ -587,9 +666,13 @@ object TrackerEngine {
                 writer.flush()
             }
             val code = conn.responseCode
-            code in 200..299
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                null
+            }
         } catch (e: Exception) {
-            false
+            null
         } finally {
             conn?.disconnect()
         }

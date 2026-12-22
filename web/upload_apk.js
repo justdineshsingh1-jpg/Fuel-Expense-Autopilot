@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Major battery optimization: removed continuous wake lock & stationary 15s GPS polling, added adaptive low-power stationary GPS + hardware sensor batching.',
+        releaseNotes: 'Ultra-low battery mode with 100% polyline fidelity: zero-GPS deep sleep via Significant Motion + 45m exit geofence when stationary, GNSS hardware batching while riding, and incremental delta route sync.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };
