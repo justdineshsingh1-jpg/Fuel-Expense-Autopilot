@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionsMap } from '@/lib/livePositionStore';
 import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
 import { getAllowedUserIdsForViewer, getTeamMemberIdsForLeader } from '@/lib/teamScope';
+import { resolveShiftTimestamp } from '@/lib/attendanceStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -453,7 +454,7 @@ export async function GET(request: Request) {
           endReading: endR,
           fuelAmount: Number(lastTrip?.fuel_amount || 0),
           miscAmount: Number(lastTrip?.misc_amount || 0),
-          startTime: lastTrip?.start_capture_timestamp || lastTrip?.created_at || null,
+          startTime: resolveShiftTimestamp(lastTrip?.start_capture_timestamp, lastTrip?.created_at),
           lastUpdatedAt,
           minutesSinceSignal,
           waypoints: wps.map((w: any) => ({

@@ -202,7 +202,7 @@ class RouteMovementFilter {
       'lng': s.lng,
       'mode': mode,
       if (s.address != null && s.address!.isNotEmpty) 'address': s.address,
-      'timestamp': s.timestamp.toIso8601String(),
+      'timestamp': s.timestamp.toUtc().toIso8601String(),
       'accuracy': s.accuracy,
       'speed': s.speedMps,
     };

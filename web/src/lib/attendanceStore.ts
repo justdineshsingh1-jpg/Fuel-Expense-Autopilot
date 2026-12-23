@@ -219,6 +219,34 @@ export function parseIstTimestampToIso(raw?: string | null): string | null {
   return Number.isNaN(fallback.getTime()) ? null : fallback.toISOString();
 }
 
+/**
+ * Normalizes an incoming timestamp string from mobile/clients.
+ * Naive strings without a timezone suffix (e.g. Flutter DateTime.now().toIso8601String())
+ * are interpreted as IST (+05:30) rather than UTC.
+ */
+export function normalizeCaptureTimestampToUtc(raw?: string | null): string {
+  if (!raw) return new Date().toISOString();
+  return parseIstTimestampToIso(raw) || new Date().toISOString();
+}
+
+/**
+ * Repairs legacy rows where Flutter sent naive IST DateTime.now().toIso8601String()
+ * and Postgres stored it as +00:00 (~330 mins ahead of created_at / submitted_at).
+ */
+export function resolveShiftTimestamp(captureIso?: string | null, serverIso?: string | null): string | null {
+  if (!captureIso) return serverIso || null;
+  if (!serverIso) return captureIso;
+  const capMs = new Date(captureIso).getTime();
+  const srvMs = new Date(serverIso).getTime();
+  if (Number.isNaN(capMs)) return serverIso;
+  if (Number.isNaN(srvMs)) return captureIso;
+  const diffMins = (capMs - srvMs) / 60000;
+  if (diffMins >= 270 && diffMins <= 345) {
+    return new Date(capMs - 330 * 60000).toISOString();
+  }
+  return captureIso;
+}
+
 export function toIstDateIso(iso?: string | null): string {
   if (!iso) return '';
   const ms = new Date(iso).getTime();
@@ -577,8 +605,8 @@ function buildDayRow(params: {
   let deviceCode: string | null = null;
 
   const sortedTrips = [...dayTrips].sort((a, b) =>
-    String(a.start_capture_timestamp || a.created_at || '').localeCompare(
-      String(b.start_capture_timestamp || b.created_at || '')
+    String(resolveShiftTimestamp(a.start_capture_timestamp, a.created_at) || '').localeCompare(
+      String(resolveShiftTimestamp(b.start_capture_timestamp, b.created_at) || '')
     )
   );
   const sortedPunches = [...dayPunches].sort((a, b) => a.punchTime.localeCompare(b.punchTime));
@@ -586,7 +614,7 @@ function buildDayRow(params: {
   if (member.staffType === 'field' && sortedTrips.length > 0) {
     source = 'field_shift';
     const first = sortedTrips[0];
-    checkInIso = first.start_capture_timestamp || first.created_at || null;
+    checkInIso = resolveShiftTimestamp(first.start_capture_timestamp, first.created_at);
     checkInDisplay = formatIstClock(checkInIso);
 
     const activeShift = sortedTrips.find((t) => t.approval_status === 'active');
@@ -594,7 +622,7 @@ function buildDayRow(params: {
     let totalMs = 0;
 
     for (const t of sortedTrips) {
-      const sStr = t.start_capture_timestamp || t.created_at;
+      const sStr = resolveShiftTimestamp(t.start_capture_timestamp, t.created_at);
       const sMs = sStr ? new Date(sStr).getTime() : 0;
       if (!sMs) continue;
       if (t.approval_status === 'active') {
@@ -602,7 +630,7 @@ function buildDayRow(params: {
           totalMs += Math.max(0, nowMs - sMs);
         }
       } else {
-        const eStr = t.end_capture_timestamp || t.submitted_at || t.updated_at;
+        const eStr = resolveShiftTimestamp(t.end_capture_timestamp, t.submitted_at || t.updated_at);
         const eMs = eStr ? new Date(eStr).getTime() : 0;
         if (eMs > sMs) {
           totalMs += eMs - sMs;
@@ -631,7 +659,7 @@ function buildDayRow(params: {
       }
     } else {
       const last = sortedTrips[sortedTrips.length - 1];
-      checkOutIso = last.end_capture_timestamp || last.submitted_at || last.updated_at || null;
+      checkOutIso = resolveShiftTimestamp(last.end_capture_timestamp, last.submitted_at || last.updated_at);
       checkOutDisplay = formatIstClock(checkOutIso);
       workHoursDisplay = formatMinutesLabel(workMinutes);
       if (workMinutes > 0 && workMinutes < policy.minHalfDayHours * 60) {

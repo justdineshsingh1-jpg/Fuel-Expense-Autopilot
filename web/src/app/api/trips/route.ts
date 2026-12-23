@@ -4,6 +4,7 @@ import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
 import { getAllConfiguredDbNodes, getOrderedDbWriteTargets } from '@/lib/failoverManager';
 import { upsertLivePosition } from '@/lib/livePositionStore';
 import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
+import { getTodayIstIso, normalizeCaptureTimestampToUtc } from '@/lib/attendanceStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -458,13 +459,15 @@ export async function POST(request: Request) {
 
       // Satisfy NOT NULL constraints on start check-in
       const startMergedOcr = mergeTripOcrMetadata(undefined, body);
+      const startCapIso = normalizeCaptureTimestampToUtc(body.start_capture_timestamp);
       const startData: Record<string, any> = {
         ...body,
         ...(startMergedOcr ? { ocr_data: startMergedOcr } : {}),
-        log_date: body.log_date || new Date().toISOString().split('T')[0],
+        log_date: body.log_date || getTodayIstIso(),
+        start_capture_timestamp: startCapIso,
         end_reading: body.start_reading,
         end_odometer_image_url: body.start_odometer_image_url,
-        end_capture_timestamp: body.start_capture_timestamp || new Date().toISOString(),
+        end_capture_timestamp: startCapIso,
         approval_status: 'active',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
@@ -690,7 +693,7 @@ export async function POST(request: Request) {
       const updateData: Record<string, any> = {
         end_reading: endReading,
         end_odometer_image_url: body.end_odometer_image_url || existingTrip?.end_odometer_image_url,
-        end_capture_timestamp: body.end_capture_timestamp || new Date().toISOString(),
+        end_capture_timestamp: normalizeCaptureTimestampToUtc(body.end_capture_timestamp),
         start_lat: body.start_lat || existingTrip?.start_lat,
         start_lng: body.start_lng || existingTrip?.start_lng,
         end_lat: body.end_lat || existingTrip?.end_lat,
