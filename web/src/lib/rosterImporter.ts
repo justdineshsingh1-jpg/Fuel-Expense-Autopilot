@@ -363,9 +363,10 @@ function tryParseWeekdayMatrix(
     const weekdayHits = row.filter((c) => parseWeekdayName(c) !== null).length;
     if (weekdayHits >= 5) continue;
 
-    // Check for WEEK 01..WEEK 04 banner
+    // Check for WEEK 01..WEEK 04 banner (handles merged cells repeating text across columns)
+    const uniqueNonEmpty = Array.from(new Set(row.map((c) => c.trim()).filter(Boolean)));
     const weekBannerMatch = joined.match(/\b(WEEK\s*0?\d+)\b/i);
-    if (weekBannerMatch && row.filter(Boolean).length <= 3) {
+    if (weekBannerMatch && uniqueNonEmpty.length <= 3) {
       currentBlock = weekBannerMatch[1].toUpperCase().replace(/\s+/, ' ');
       sawWeekBanner = true;
       continue;
