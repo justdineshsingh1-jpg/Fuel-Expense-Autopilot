@@ -121,7 +121,7 @@ export async function GET(request: Request) {
           r.staffType === 'office' ? 'Office Staff' : 'Field Executive',
           r.department,
           r.deviceCode ? `${r.officeLocation} (${r.deviceCode})` : r.officeLocation,
-          `${r.shiftStart} - ${r.shiftEnd}`,
+          r.shiftLabel || `${r.shiftStart} - ${r.shiftEnd}`,
           r.checkInDisplay,
           r.checkOutDisplay,
           r.workHoursDisplay,

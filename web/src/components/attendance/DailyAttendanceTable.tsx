@@ -113,6 +113,7 @@ export function DailyAttendanceTable({
               <th className="px-4 py-2.5 text-left font-bold">#</th>
               <th className="px-4 py-2.5 text-left font-bold">Employee</th>
               <th className="px-4 py-2.5 text-left font-bold">Department</th>
+              <th className="px-4 py-2.5 text-left font-bold">Assigned Shift</th>
               <th className="px-4 py-2.5 text-left font-bold">Check-in</th>
               <th className="px-4 py-2.5 text-left font-bold">Check-out</th>
               <th className="px-4 py-2.5 text-left font-bold">Work Hours</th>
@@ -123,7 +124,7 @@ export function DailyAttendanceTable({
           <tbody className="divide-y divide-slate-100 bg-white">
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
                   No employees match the selected filters.
                 </td>
               </tr>
@@ -161,6 +162,20 @@ export function DailyAttendanceTable({
                       </div>
                     </td>
                     <td className="px-4 py-2.5 text-slate-700 font-medium">{r.department}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <span
+                        className={cn(
+                          'inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border',
+                          r.shiftCode === 'OFF'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : r.isFlexibleShift || r.shiftCode === 'OUT'
+                            ? 'bg-teal-50 text-teal-700 border-teal-200'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        )}
+                      >
+                        {r.shiftLabel || `${r.shiftStart}–${r.shiftEnd}`}
+                      </span>
+                    </td>
                     <td className="px-4 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
                       {r.checkInDisplay}
                     </td>

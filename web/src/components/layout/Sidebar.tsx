@@ -38,6 +38,7 @@ export function Sidebar() {
     { name: 'Live Attendance', href: '/attendance/live' },
     { name: 'Daily Attendance', href: '/attendance/daily' },
     { name: 'Monthly Attendance', href: '/attendance/monthly' },
+    { name: 'Shifts & Weekly Roster', href: '/attendance/shifts' },
     { name: 'Office (Biometric) Logs', href: '/attendance/biometric' },
     { name: 'Field Staff Attendance', href: '/attendance/field' },
     { name: 'Leave Management', href: '/attendance/leaves' },

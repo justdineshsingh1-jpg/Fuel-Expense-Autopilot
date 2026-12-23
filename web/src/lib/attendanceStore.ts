@@ -122,6 +122,48 @@ export interface AttendanceAuditLog {
   details: string;
 }
 
+export interface ShiftTemplate {
+  id: string;
+  code: string; // e.g. A, B, C, M, AF, EV, NT, OUT, OFF
+  name: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  isOff: boolean;
+  isFlexible: boolean; // Out Duty / Execution work: no late penalty
+  isOvernight: boolean; // Shift ends next morning (e.g. 21:00 - 06:00)
+  color: string;
+}
+
+export interface RosterOverride {
+  employeeId: string;
+  date: string; // YYYY-MM-DD IST
+  shiftCode: string;
+  shiftName: string;
+  shiftStart: string;
+  shiftEnd: string;
+  isOff: boolean;
+  isFlexible: boolean;
+  isOvernight: boolean;
+  updatedAt?: string;
+}
+
+// Keyed by employeeId -> dayOfWeek ('0'..'6' where 0=Sun..6=Sat) -> RosterOverride-like template ref
+export type WeeklyPatternMap = Record<
+  string,
+  Record<
+    string,
+    {
+      shiftCode: string;
+      shiftName: string;
+      shiftStart: string;
+      shiftEnd: string;
+      isOff: boolean;
+      isFlexible: boolean;
+      isOvernight: boolean;
+    }
+  >
+>;
+
 export interface DailyAttendanceRow {
   employeeId: string;
   employeeCode: string;
@@ -133,8 +175,11 @@ export interface DailyAttendanceRow {
   officeLocation: string;
   deviceCode: string | null;
   date: string;
+  shiftCode: string;
+  shiftLabel: string;
   shiftStart: string;
   shiftEnd: string;
+  isFlexibleShift: boolean;
   checkInIso: string | null;
   checkInDisplay: string;
   checkOutIso: string | null;
@@ -177,10 +222,28 @@ const LEAVES_PATH = 'attendance/leaves.json';
 const HOLIDAYS_PATH = 'attendance/holidays.json';
 const CORRECTIONS_PATH = 'attendance/corrections.json';
 const AUDIT_PATH = 'attendance/audit_logs.json';
+const SHIFT_TEMPLATES_PATH = 'attendance/shift_templates.json';
+const WEEKLY_PATTERNS_PATH = 'attendance/weekly_patterns.json';
 
 function punchesPathForMonth(ym: string) {
   return `attendance/punches_${ym}.json`;
 }
+
+function rosterPathForMonth(ym: string) {
+  return `attendance/roster_${ym}.json`;
+}
+
+export const DEFAULT_SHIFT_TEMPLATES: ShiftTemplate[] = [
+  { id: 'tpl_a', code: 'A', name: 'Shift A (9am–6pm)', startTime: '09:00', endTime: '18:00', isOff: false, isFlexible: false, isOvernight: false, color: '#2563eb' },
+  { id: 'tpl_b', code: 'B', name: 'Shift B (11am–8pm)', startTime: '11:00', endTime: '20:00', isOff: false, isFlexible: false, isOvernight: false, color: '#7c3aed' },
+  { id: 'tpl_c', code: 'C', name: 'Shift C (10am–7pm)', startTime: '10:00', endTime: '19:00', isOff: false, isFlexible: false, isOvernight: false, color: '#0891b2' },
+  { id: 'tpl_m', code: 'M', name: 'Morning (9:30am–5:30pm)', startTime: '09:30', endTime: '17:30', isOff: false, isFlexible: false, isOvernight: false, color: '#059669' },
+  { id: 'tpl_af', code: 'AF', name: 'Afternoon (12pm–8pm)', startTime: '12:00', endTime: '20:00', isOff: false, isFlexible: false, isOvernight: false, color: '#d97706' },
+  { id: 'tpl_ev', code: 'EV', name: 'Evening (2pm–10pm)', startTime: '14:00', endTime: '22:00', isOff: false, isFlexible: false, isOvernight: false, color: '#ea580c' },
+  { id: 'tpl_nt', code: 'NT', name: 'Night (9pm–6am)', startTime: '21:00', endTime: '06:00', isOff: false, isFlexible: false, isOvernight: true, color: '#334155' },
+  { id: 'tpl_out', code: 'OUT', name: 'Out Duty (Flexible)', startTime: '09:00', endTime: '18:00', isOff: false, isFlexible: true, isOvernight: false, color: '#0d9488' },
+  { id: 'tpl_off', code: 'OFF', name: 'Week Off', startTime: '00:00', endTime: '00:00', isOff: true, isFlexible: false, isOvernight: false, color: '#dc2626' },
+];
 
 export const DEFAULT_POLICY: AttendancePolicy = {
   policyName: 'Standard Office & Field Policy',
@@ -290,9 +353,15 @@ function parseShiftHhMm(raw?: string | null, fallback = '09:00'): number {
   return h * 60 + m;
 }
 
-function shiftDateIso(dateIso: string, deltaDays: number): string {
+export function shiftDateIso(dateIso: string, deltaDays: number): string {
   const ms = new Date(`${dateIso}T00:00:00.000Z`).getTime() + deltaDays * 86_400_000;
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function getMondayOfWeekIso(dateIso: string): string {
+  const dow = istDateDayOfWeek(dateIso); // 0=Sun..6=Sat
+  const delta = dow === 0 ? -6 : 1 - dow;
+  return shiftDateIso(dateIso, delta);
 }
 
 function istDateDayOfWeek(dateIso: string): number {
@@ -334,6 +403,18 @@ export async function loadOfficeStaff(): Promise<OfficeEmployee[]> {
 
 export async function saveOfficeStaff(staff: OfficeEmployee[]): Promise<void> {
   await writeJson(OFFICE_STAFF_PATH, staff);
+}
+
+export interface ResolvedShiftSchedule {
+  shiftCode: string;
+  shiftName: string;
+  shiftLabel: string;
+  shiftStart: string;
+  shiftEnd: string;
+  isOff: boolean;
+  isFlexible: boolean;
+  isOvernight: boolean;
+  source: 'override' | 'pattern' | 'member_default' | 'policy';
 }
 
 export async function loadPolicy(): Promise<AttendancePolicy> {
@@ -385,6 +466,198 @@ export async function appendAuditLog(entry: Omit<AttendanceAuditLog, 'id' | 'tim
     ...entry,
   };
   await writeJson(AUDIT_PATH, [next, ...existing].slice(0, 500));
+}
+
+export async function loadShiftTemplates(): Promise<ShiftTemplate[]> {
+  const list = await readJson<ShiftTemplate[]>(SHIFT_TEMPLATES_PATH, []);
+  if (!Array.isArray(list) || list.length === 0) return [...DEFAULT_SHIFT_TEMPLATES];
+  const byCode = new Map<string, ShiftTemplate>();
+  for (const tpl of list) {
+    if (tpl && tpl.code) byCode.set(tpl.code.toUpperCase(), tpl);
+  }
+  for (const def of DEFAULT_SHIFT_TEMPLATES) {
+    if (!byCode.has(def.code.toUpperCase())) byCode.set(def.code.toUpperCase(), def);
+  }
+  return Array.from(byCode.values());
+}
+
+export async function saveShiftTemplates(templates: ShiftTemplate[]): Promise<void> {
+  await writeJson(SHIFT_TEMPLATES_PATH, templates);
+}
+
+export async function loadWeeklyPatterns(): Promise<WeeklyPatternMap> {
+  const raw = await readJson<WeeklyPatternMap>(WEEKLY_PATTERNS_PATH, {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+export async function saveWeeklyPatterns(patterns: WeeklyPatternMap): Promise<void> {
+  await writeJson(WEEKLY_PATTERNS_PATH, patterns);
+}
+
+export async function loadRosterForMonth(monthYm: string): Promise<RosterOverride[]> {
+  if (!/^\d{4}-\d{2}$/.test(monthYm)) return [];
+  const list = await readJson<RosterOverride[]>(rosterPathForMonth(monthYm), []);
+  return Array.isArray(list) ? list : [];
+}
+
+export async function saveRosterForMonth(monthYm: string, overrides: RosterOverride[]): Promise<void> {
+  if (!/^\d{4}-\d{2}$/.test(monthYm)) return;
+  await writeJson(rosterPathForMonth(monthYm), overrides);
+}
+
+export function isOvernightWindow(startHhMm: string, endHhMm: string): boolean {
+  const s = parseShiftHhMm(startHhMm, '09:00');
+  const e = parseShiftHhMm(endHhMm, '18:00');
+  return e < s;
+}
+
+export function buildScheduleLabel(
+  code: string,
+  start: string,
+  end: string,
+  isOff: boolean,
+  isFlexible: boolean
+): string {
+  if (isOff) return 'Week Off';
+  if (isFlexible) return `${code || 'OUT'} • Out Duty (Flex)`;
+  return `${code ? `${code} • ` : ''}${start}–${end}`;
+}
+
+export function resolveEmployeeSchedule(params: {
+  member: UnifiedStaffMember;
+  date: string;
+  policy: AttendancePolicy;
+  overridesMap: Map<string, RosterOverride>;
+  weeklyPatterns: WeeklyPatternMap;
+}): ResolvedShiftSchedule {
+  const { member, date, policy, overridesMap, weeklyPatterns } = params;
+  const ov = overridesMap.get(`${member.id}|${date}`);
+  if (ov) {
+    return {
+      shiftCode: ov.shiftCode,
+      shiftName: ov.shiftName,
+      shiftLabel: buildScheduleLabel(ov.shiftCode, ov.shiftStart, ov.shiftEnd, ov.isOff, ov.isFlexible),
+      shiftStart: ov.shiftStart,
+      shiftEnd: ov.shiftEnd,
+      isOff: Boolean(ov.isOff),
+      isFlexible: Boolean(ov.isFlexible),
+      isOvernight: Boolean(ov.isOvernight ?? isOvernightWindow(ov.shiftStart, ov.shiftEnd)),
+      source: 'override',
+    };
+  }
+
+  const dowKey = String(istDateDayOfWeek(date));
+  const pat = weeklyPatterns[member.id]?.[dowKey];
+  if (pat) {
+    return {
+      shiftCode: pat.shiftCode,
+      shiftName: pat.shiftName,
+      shiftLabel: buildScheduleLabel(pat.shiftCode, pat.shiftStart, pat.shiftEnd, pat.isOff, pat.isFlexible),
+      shiftStart: pat.shiftStart,
+      shiftEnd: pat.shiftEnd,
+      isOff: Boolean(pat.isOff),
+      isFlexible: Boolean(pat.isFlexible),
+      isOvernight: Boolean(pat.isOvernight ?? isOvernightWindow(pat.shiftStart, pat.shiftEnd)),
+      source: 'pattern',
+    };
+  }
+
+  if (policy.weeklyOffDays.includes(istDateDayOfWeek(date))) {
+    return {
+      shiftCode: 'OFF',
+      shiftName: 'Week Off',
+      shiftLabel: 'Week Off',
+      shiftStart: '00:00',
+      shiftEnd: '00:00',
+      isOff: true,
+      isFlexible: false,
+      isOvernight: false,
+      source: 'policy',
+    };
+  }
+
+  const hasCustomMemberShift = Boolean(member.shiftStart && member.shiftStart !== policy.shiftStart);
+  const start = member.shiftStart || policy.shiftStart;
+  const end = member.shiftEnd || policy.shiftEnd;
+  const overnight = isOvernightWindow(start, end);
+  return {
+    shiftCode: overnight ? 'NT' : 'STD',
+    shiftName: overnight ? 'Night Shift' : 'Standard Shift',
+    shiftLabel: buildScheduleLabel(overnight ? 'NT' : 'STD', start, end, false, false),
+    shiftStart: start,
+    shiftEnd: end,
+    isOff: false,
+    isFlexible: false,
+    isOvernight: overnight,
+    source: hasCustomMemberShift ? 'member_default' : 'policy',
+  };
+}
+
+export async function upsertRosterOverrides(entries: RosterOverride[]): Promise<{ savedCount: number; months: string[] }> {
+  if (entries.length === 0) return { savedCount: 0, months: [] };
+  const byMonth = new Map<string, RosterOverride[]>();
+  const nowIso = new Date().toISOString();
+  for (const e of entries) {
+    if (!e.employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) continue;
+    const ym = e.date.slice(0, 7);
+    const list = byMonth.get(ym) || [];
+    list.push({
+      ...e,
+      isOvernight: Boolean(e.isOvernight ?? isOvernightWindow(e.shiftStart, e.shiftEnd)),
+      updatedAt: e.updatedAt || nowIso,
+    });
+    byMonth.set(ym, list);
+  }
+
+  const months = Array.from(byMonth.keys());
+  await Promise.all(
+    months.map(async (ym) => {
+      const existing = await loadRosterForMonth(ym);
+      const merged = new Map<string, RosterOverride>();
+      for (const item of existing) merged.set(`${item.employeeId}|${item.date}`, item);
+      for (const item of byMonth.get(ym) || []) merged.set(`${item.employeeId}|${item.date}`, item);
+      await saveRosterForMonth(ym, Array.from(merged.values()));
+    })
+  );
+  return { savedCount: entries.length, months };
+}
+
+export async function getEffectiveWeekRoster(weekStartInput?: string) {
+  const todayIst = getTodayIstIso();
+  const weekStart = getMondayOfWeekIso(
+    weekStartInput && /^\d{4}-\d{2}-\d{2}$/.test(weekStartInput) ? weekStartInput : todayIst
+  );
+  const weekDates = Array.from({ length: 7 }, (_, i) => shiftDateIso(weekStart, i));
+  const monthsNeeded = Array.from(new Set(weekDates.map((d) => d.slice(0, 7))));
+
+  const [staff, policy, shiftTemplates, weeklyPatterns, ...overrideArrays] = await Promise.all([
+    loadUnifiedStaffRoster(),
+    loadPolicy(),
+    loadShiftTemplates(),
+    loadWeeklyPatterns(),
+    ...monthsNeeded.map((ym) => loadRosterForMonth(ym)),
+  ]);
+
+  const overridesMap = new Map<string, RosterOverride>();
+  for (const ov of overrideArrays.flat()) {
+    overridesMap.set(`${ov.employeeId}|${ov.date}`, ov);
+  }
+
+  const rows = staff.map((member) => ({
+    employeeId: member.id,
+    employeeCode: member.employeeCode,
+    employeeName: member.fullName,
+    staffType: member.staffType,
+    role: member.role,
+    department: member.department,
+    officeLocation: member.officeLocation,
+    days: weekDates.map((d) => ({
+      date: d,
+      ...resolveEmployeeSchedule({ member, date: d, policy, overridesMap, weeklyPatterns }),
+    })),
+  }));
+
+  return { weekStart, weekDates, todayIst, policy, shiftTemplates, weeklyPatterns, rows, staff };
 }
 
 export async function loadPunchesForMonth(ym: string): Promise<BiometricPunch[]> {
@@ -575,20 +848,113 @@ export async function loadUnifiedStaffRoster(): Promise<UnifiedStaffMember[]> {
   return roster;
 }
 
+function indexTripsAndPunches(trips: any[], allPunches: BiometricPunch[]) {
+  const tripsByUserDate = new Map<string, any[]>();
+  for (const t of trips) {
+    const key = `${t.user_id}|${t.log_date}`;
+    const list = tripsByUserDate.get(key) || [];
+    list.push(t);
+    tripsByUserDate.set(key, list);
+  }
+
+  const punchesByMemberDate = new Map<string, BiometricPunch[]>();
+  for (const p of allPunches) {
+    const keys = new Set<string>();
+    if (p.employeeId) keys.add(`${p.employeeId}|${p.punchDate}`);
+    if (p.employeeCode) keys.add(`${p.employeeCode.toLowerCase()}|${p.punchDate}`);
+    if (p.biometricId) keys.add(`${p.biometricId.toLowerCase()}|${p.punchDate}`);
+    for (const k of Array.from(keys)) {
+      const list = punchesByMemberDate.get(k) || [];
+      list.push(p);
+      punchesByMemberDate.set(k, list);
+    }
+  }
+  return { tripsByUserDate, punchesByMemberDate };
+}
+
+function getMemberDayPunches(
+  punchesByMemberDate: Map<string, BiometricPunch[]>,
+  member: UnifiedStaffMember,
+  date: string
+): BiometricPunch[] {
+  const raw =
+    punchesByMemberDate.get(`${member.id}|${date}`) ||
+    punchesByMemberDate.get(`${member.biometricId.toLowerCase()}|${date}`) ||
+    punchesByMemberDate.get(`${member.employeeCode.toLowerCase()}|${date}`) ||
+    [];
+  return [...raw].sort((a, b) => a.punchTime.localeCompare(b.punchTime));
+}
+
+function resolveDayPunchesForSchedule(params: {
+  member: UnifiedStaffMember;
+  date: string;
+  schedule: ResolvedShiftSchedule;
+  prevSchedule: ResolvedShiftSchedule;
+  punchesByMemberDate: Map<string, BiometricPunch[]>;
+}): BiometricPunch[] {
+  const { member, date, schedule, prevSchedule, punchesByMemberDate } = params;
+  let todayPunches = getMemberDayPunches(punchesByMemberDate, member, date);
+
+  // If previous day was an overnight shift and actually had an afternoon/evening punch,
+  // punches before noon (12:00 IST) today belong to yesterday's overnight checkout.
+  if (prevSchedule.isOvernight) {
+    const prevDate = shiftDateIso(date, -1);
+    const prevPunches = getMemberDayPunches(punchesByMemberDate, member, prevDate);
+    const hadEveningStart = prevPunches.some((p) => {
+      const mins = toIstMinutesFromMidnight(p.punchTime);
+      return mins !== null && mins >= 12 * 60;
+    });
+    if (hadEveningStart) {
+      const prevEndCutoff = Math.min(12 * 60, parseShiftHhMm(prevSchedule.shiftEnd, '06:00') + 240);
+      todayPunches = todayPunches.filter((p) => {
+        const mins = toIstMinutesFromMidnight(p.punchTime);
+        return mins === null || mins > prevEndCutoff;
+      });
+    }
+  }
+
+  if (!schedule.isOvernight) {
+    return todayPunches;
+  }
+
+  // Overnight shift starting on `date`: check-ins start afternoon/evening on `date`,
+  // and checkout punch arrives on `date + 1` morning up to shiftEnd + 4h (max 12:00 PM).
+  const shiftStartMins = parseShiftHhMm(schedule.shiftStart, '21:00');
+  const eveningStartFloor = Math.max(12 * 60, shiftStartMins - 180);
+  const eveningPunches = todayPunches.filter((p) => {
+    const mins = toIstMinutesFromMidnight(p.punchTime);
+    return mins !== null && mins >= eveningStartFloor;
+  });
+
+  if (eveningPunches.length === 0) {
+    return todayPunches;
+  }
+
+  const nextDate = shiftDateIso(date, 1);
+  const nextDayCutoff = Math.min(12 * 60, parseShiftHhMm(schedule.shiftEnd, '06:00') + 240);
+  const nextMorningPunches = getMemberDayPunches(punchesByMemberDate, member, nextDate).filter((p) => {
+    const mins = toIstMinutesFromMidnight(p.punchTime);
+    return mins !== null && mins <= nextDayCutoff;
+  });
+
+  return [...eveningPunches, ...nextMorningPunches].sort((a, b) => a.punchTime.localeCompare(b.punchTime));
+}
+
 function buildDayRow(params: {
   member: UnifiedStaffMember;
   date: string;
   todayIst: string;
   policy: AttendancePolicy;
+  schedule: ResolvedShiftSchedule;
   dayTrips: any[];
   dayPunches: BiometricPunch[];
   approvedLeave: LeaveRequest | undefined;
   holiday: CompanyHoliday | undefined;
   correction: AttendanceCorrection | undefined;
 }): DailyAttendanceRow {
-  const { member, date, todayIst, policy, dayTrips, dayPunches, approvedLeave, holiday, correction } = params;
-  const shiftStartStr = member.shiftStart || policy.shiftStart;
-  const shiftEndStr = member.shiftEnd || policy.shiftEnd;
+  const { member, date, todayIst, policy, schedule, dayTrips, dayPunches, approvedLeave, holiday, correction } = params;
+  const shiftStartStr = schedule.shiftStart || member.shiftStart || policy.shiftStart;
+  const shiftEndStr = schedule.shiftEnd || member.shiftEnd || policy.shiftEnd;
   const shiftStartMins = parseShiftHhMm(shiftStartStr, policy.shiftStart);
   const graceCutoffMins = shiftStartMins + policy.graceMinutes;
 
@@ -639,10 +1005,12 @@ function buildDayRow(params: {
     }
 
     workMinutes = Math.round(totalMs / 60000);
-    const inMins = toIstMinutesFromMidnight(checkInIso);
-    if (inMins !== null && inMins > graceCutoffMins) {
-      isLate = true;
-      lateByMinutes = inMins - shiftStartMins;
+    if (!schedule.isFlexible && !schedule.isOff) {
+      const inMins = toIstMinutesFromMidnight(checkInIso);
+      if (inMins !== null && inMins > graceCutoffMins) {
+        isLate = true;
+        lateByMinutes = inMins - shiftStartMins;
+      }
     }
 
     if (activeShift) {
@@ -662,8 +1030,8 @@ function buildDayRow(params: {
       checkOutIso = resolveShiftTimestamp(last.end_capture_timestamp, last.submitted_at || last.updated_at);
       checkOutDisplay = formatIstClock(checkOutIso);
       workHoursDisplay = formatMinutesLabel(workMinutes);
-      if (workMinutes > 0 && workMinutes < policy.minHalfDayHours * 60) {
-        status = 'half_day';
+      if (schedule.isFlexible) {
+        status = 'present';
       } else if (workMinutes > 0 && workMinutes < policy.minFullDayHours * 60) {
         status = 'half_day';
       } else {
@@ -678,10 +1046,12 @@ function buildDayRow(params: {
     checkInIso = firstPunch.punchTime;
     checkInDisplay = formatIstClock(checkInIso);
 
-    const inMins = toIstMinutesFromMidnight(checkInIso);
-    if (inMins !== null && inMins > graceCutoffMins) {
-      isLate = true;
-      lateByMinutes = inMins - shiftStartMins;
+    if (!schedule.isFlexible && !schedule.isOff) {
+      const inMins = toIstMinutesFromMidnight(checkInIso);
+      if (inMins !== null && inMins > graceCutoffMins) {
+        isLate = true;
+        lateByMinutes = inMins - shiftStartMins;
+      }
     }
 
     const diffMs = new Date(lastPunch.punchTime).getTime() - new Date(firstPunch.punchTime).getTime();
@@ -692,12 +1062,19 @@ function buildDayRow(params: {
       checkOutDisplay = formatIstClock(checkOutIso);
       workMinutes = Math.round(diffMs / 60000);
       workHoursDisplay = formatMinutesLabel(workMinutes);
-      if (workMinutes < policy.minFullDayHours * 60 && workMinutes >= policy.minHalfDayHours * 60) {
+      if (schedule.isFlexible) {
+        status = 'present';
+      } else if (workMinutes < policy.minFullDayHours * 60 && workMinutes >= policy.minHalfDayHours * 60) {
         status = 'half_day';
       } else {
         status = isLate ? 'late' : 'present';
       }
-    } else if (date === todayIst) {
+    } else if (
+      date === todayIst ||
+      (schedule.isOvernight &&
+        shiftDateIso(date, 1) === todayIst &&
+        (toIstMinutesFromMidnight(new Date().toISOString()) ?? 1440) <= parseShiftHhMm(shiftEndStr, '06:00') + 240)
+    ) {
       checkOutIso = null;
       checkOutDisplay = '--';
       const elapsed = Math.max(0, Math.round((Date.now() - new Date(firstPunch.punchTime).getTime()) / 60000));
@@ -717,7 +1094,7 @@ function buildDayRow(params: {
   } else if (holiday) {
     status = 'holiday';
     source = 'holiday';
-  } else if (policy.weeklyOffDays.includes(istDateDayOfWeek(date))) {
+  } else if (schedule.isOff) {
     status = 'weekly_off';
     source = 'weekly_off';
   } else {
@@ -762,8 +1139,11 @@ function buildDayRow(params: {
     officeLocation: member.officeLocation,
     deviceCode,
     date,
+    shiftCode: schedule.shiftCode,
+    shiftLabel: schedule.shiftLabel,
     shiftStart: shiftStartStr,
     shiftEnd: shiftEndStr,
+    isFlexibleShift: schedule.isFlexible,
     checkInIso,
     checkInDisplay,
     checkOutIso,
@@ -790,51 +1170,53 @@ export async function getAttendanceDashboardData(targetDate?: string) {
   const date = targetDate || todayIst;
   const dates7 = Array.from({ length: 7 }, (_, i) => shiftDateIso(date, i - 6));
   const minDate = dates7[0];
-  const monthsNeeded = Array.from(new Set(dates7.map((d) => d.slice(0, 7))));
+  const prevMinDate = shiftDateIso(minDate, -1);
+  const nextDate = shiftDateIso(date, 1);
+  const monthsNeeded = Array.from(
+    new Set([...dates7.map((d) => d.slice(0, 7)), prevMinDate.slice(0, 7), nextDate.slice(0, 7)])
+  );
 
-  const [roster, policy, leaves, holidays, corrections, devices, tripsRes, ...punchArrays] =
-    await Promise.all([
-      loadUnifiedStaffRoster(),
-      loadPolicy(),
-      loadLeaves(),
-      loadHolidays(),
-      loadCorrections(),
-      loadDevices(),
-      supabaseAdmin
-        .from('trip_logs')
-        .select(
-          'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at, start_odometer_image_url, end_odometer_image_url, start_lat, start_lng'
-        )
-        .gte('log_date', minDate)
-        .lte('log_date', date)
-        .neq('approval_status', 'abandoned'),
-      ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
-    ]);
+  const [
+    roster,
+    policy,
+    leaves,
+    holidays,
+    corrections,
+    devices,
+    weeklyPatterns,
+    shiftTemplates,
+    tripsRes,
+    ...punchAndRosterArrays
+  ] = await Promise.all([
+    loadUnifiedStaffRoster(),
+    loadPolicy(),
+    loadLeaves(),
+    loadHolidays(),
+    loadCorrections(),
+    loadDevices(),
+    loadWeeklyPatterns(),
+    loadShiftTemplates(),
+    supabaseAdmin
+      .from('trip_logs')
+      .select(
+        'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at, start_odometer_image_url, end_odometer_image_url, start_lat, start_lng'
+      )
+      .gte('log_date', minDate)
+      .lte('log_date', date)
+      .neq('approval_status', 'abandoned'),
+    ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
+    ...monthsNeeded.map((m) => loadRosterForMonth(m)),
+  ]);
 
   const trips = tripsRes.data || [];
-  const allPunches = punchArrays.flat();
-
-  // Index trips, punches, leaves, holidays, corrections for O(1) day lookup
-  const tripsByUserDate = new Map<string, any[]>();
-  for (const t of trips) {
-    const key = `${t.user_id}|${t.log_date}`;
-    const list = tripsByUserDate.get(key) || [];
-    list.push(t);
-    tripsByUserDate.set(key, list);
+  const allPunches = (punchAndRosterArrays.slice(0, monthsNeeded.length) as BiometricPunch[][]).flat();
+  const allOverrides = (punchAndRosterArrays.slice(monthsNeeded.length) as RosterOverride[][]).flat();
+  const overridesMap = new Map<string, RosterOverride>();
+  for (const ov of allOverrides) {
+    overridesMap.set(`${ov.employeeId}|${ov.date}`, ov);
   }
 
-  const punchesByMemberDate = new Map<string, BiometricPunch[]>();
-  for (const p of allPunches) {
-    const keys = new Set<string>();
-    if (p.employeeId) keys.add(`${p.employeeId}|${p.punchDate}`);
-    if (p.employeeCode) keys.add(`${p.employeeCode.toLowerCase()}|${p.punchDate}`);
-    if (p.biometricId) keys.add(`${p.biometricId.toLowerCase()}|${p.punchDate}`);
-    for (const k of Array.from(keys)) {
-      const list = punchesByMemberDate.get(k) || [];
-      list.push(p);
-      punchesByMemberDate.set(k, list);
-    }
-  }
+  const { tripsByUserDate, punchesByMemberDate } = indexTripsAndPunches(trips, allPunches);
 
   const holidayMap = new Map<string, CompanyHoliday>();
   for (const h of holidays) holidayMap.set(h.date, h);
@@ -852,16 +1234,27 @@ export async function getAttendanceDashboardData(targetDate?: string) {
   const computeRowsForDate = (d: string): DailyAttendanceRow[] =>
     roster.map((member) => {
       const dayTrips = tripsByUserDate.get(`${member.id}|${d}`) || [];
-      const bioPunches =
-        punchesByMemberDate.get(`${member.id}|${d}`) ||
-        punchesByMemberDate.get(`${member.biometricId.toLowerCase()}|${d}`) ||
-        punchesByMemberDate.get(`${member.employeeCode.toLowerCase()}|${d}`) ||
-        [];
+      const schedule = resolveEmployeeSchedule({ member, date: d, policy, overridesMap, weeklyPatterns });
+      const prevSchedule = resolveEmployeeSchedule({
+        member,
+        date: shiftDateIso(d, -1),
+        policy,
+        overridesMap,
+        weeklyPatterns,
+      });
+      const bioPunches = resolveDayPunchesForSchedule({
+        member,
+        date: d,
+        schedule,
+        prevSchedule,
+        punchesByMemberDate,
+      });
       return buildDayRow({
         member,
         date: d,
         todayIst,
         policy,
+        schedule,
         dayTrips,
         dayPunches: bioPunches,
         approvedLeave: findLeave(member.id, d),
@@ -929,6 +1322,7 @@ export async function getAttendanceDashboardData(targetDate?: string) {
     date,
     todayIst,
     policy,
+    shiftTemplates,
     summary,
     rows,
     trend7Days,
@@ -945,49 +1339,41 @@ export async function getMonthlyAttendanceData(monthYm: string, staffTypeFilter:
   const fromDate = `${monthYm}-01`;
   const toDate = `${monthYm}-${String(daysInMonth).padStart(2, '0')}`;
   const todayIst = getTodayIstIso();
+  const prevMonthYm = shiftDateIso(fromDate, -1).slice(0, 7);
+  const nextMonthYm = shiftDateIso(toDate, 1).slice(0, 7);
+  const monthsNeeded = Array.from(new Set([prevMonthYm, monthYm, nextMonthYm]));
 
-  const [rosterAll, policy, leaves, holidays, corrections, punches, tripsRes] = await Promise.all([
-    loadUnifiedStaffRoster(),
-    loadPolicy(),
-    loadLeaves(),
-    loadHolidays(),
-    loadCorrections(),
-    loadPunchesForMonth(monthYm),
-    supabaseAdmin
-      .from('trip_logs')
-      .select(
-        'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at'
-      )
-      .gte('log_date', fromDate)
-      .lte('log_date', toDate)
-      .neq('approval_status', 'abandoned'),
-  ]);
+  const [rosterAll, policy, leaves, holidays, corrections, weeklyPatterns, tripsRes, ...punchAndRoster] =
+    await Promise.all([
+      loadUnifiedStaffRoster(),
+      loadPolicy(),
+      loadLeaves(),
+      loadHolidays(),
+      loadCorrections(),
+      loadWeeklyPatterns(),
+      supabaseAdmin
+        .from('trip_logs')
+        .select(
+          'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at'
+        )
+        .gte('log_date', fromDate)
+        .lte('log_date', toDate)
+        .neq('approval_status', 'abandoned'),
+      ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
+      ...monthsNeeded.map((m) => loadRosterForMonth(m)),
+    ]);
 
   const roster =
     staffTypeFilter === 'all' ? rosterAll : rosterAll.filter((m) => m.staffType === staffTypeFilter);
   const trips = tripsRes.data || [];
-
-  const tripsByUserDate = new Map<string, any[]>();
-  for (const t of trips) {
-    const key = `${t.user_id}|${t.log_date}`;
-    const list = tripsByUserDate.get(key) || [];
-    list.push(t);
-    tripsByUserDate.set(key, list);
+  const allPunches = (punchAndRoster.slice(0, monthsNeeded.length) as BiometricPunch[][]).flat();
+  const allOverrides = (punchAndRoster.slice(monthsNeeded.length) as RosterOverride[][]).flat();
+  const overridesMap = new Map<string, RosterOverride>();
+  for (const ov of allOverrides) {
+    overridesMap.set(`${ov.employeeId}|${ov.date}`, ov);
   }
 
-  const punchesByMemberDate = new Map<string, BiometricPunch[]>();
-  for (const p of punches) {
-    const keys = [
-      p.employeeId ? `${p.employeeId}|${p.punchDate}` : '',
-      p.employeeCode ? `${p.employeeCode.toLowerCase()}|${p.punchDate}` : '',
-      p.biometricId ? `${p.biometricId.toLowerCase()}|${p.punchDate}` : '',
-    ].filter(Boolean);
-    for (const k of Array.from(new Set(keys))) {
-      const list = punchesByMemberDate.get(k) || [];
-      list.push(p);
-      punchesByMemberDate.set(k, list);
-    }
-  }
+  const { tripsByUserDate, punchesByMemberDate } = indexTripsAndPunches(trips, allPunches);
 
   const holidayMap = new Map<string, CompanyHoliday>();
   for (const h of holidays) holidayMap.set(h.date, h);
@@ -1013,29 +1399,39 @@ export async function getMonthlyAttendanceData(monthYm: string, staffTypeFilter:
     let totalOvertimeMinutes = 0;
 
     const days = allDates.map((d) => {
+      const schedule = resolveEmployeeSchedule({ member, date: d, policy, overridesMap, weeklyPatterns });
       if (d > todayIst) {
         const hol = holidayMap.get(d);
-        const isWo = policy.weeklyOffDays.includes(istDateDayOfWeek(d));
         return {
           date: d,
-          status: (hol ? 'holiday' : isWo ? 'weekly_off' : 'upcoming') as AttendanceStatus | 'upcoming',
+          status: (hol ? 'holiday' : schedule.isOff ? 'weekly_off' : 'upcoming') as AttendanceStatus | 'upcoming',
           workMinutes: 0,
           checkInDisplay: '--',
           checkOutDisplay: '--',
           isLate: false,
         };
       }
+      const prevSchedule = resolveEmployeeSchedule({
+        member,
+        date: shiftDateIso(d, -1),
+        policy,
+        overridesMap,
+        weeklyPatterns,
+      });
       const row = buildDayRow({
         member,
         date: d,
         todayIst,
         policy,
+        schedule,
         dayTrips: tripsByUserDate.get(`${member.id}|${d}`) || [],
-        dayPunches:
-          punchesByMemberDate.get(`${member.id}|${d}`) ||
-          punchesByMemberDate.get(`${member.biometricId.toLowerCase()}|${d}`) ||
-          punchesByMemberDate.get(`${member.employeeCode.toLowerCase()}|${d}`) ||
-          [],
+        dayPunches: resolveDayPunchesForSchedule({
+          member,
+          date: d,
+          schedule,
+          prevSchedule,
+          punchesByMemberDate,
+        }),
         approvedLeave: leaves.find(
           (l) => l.status === 'approved' && l.employeeId === member.id && l.fromDate <= d && l.toDate >= d
         ),

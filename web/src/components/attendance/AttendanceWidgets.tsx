@@ -56,6 +56,7 @@ export function AttendanceShell({
   const tabs = [
     { label: 'Overview', href: '/attendance' },
     { label: 'Live Attendance', href: '/attendance/live' },
+    { label: 'Shifts & Roster', href: '/attendance/shifts' },
     { label: 'Office Staff (Biometric)', href: '/attendance/biometric' },
     { label: 'Field Executives (Shift)', href: '/attendance/field' },
     { label: 'Monthly Calendar', href: '/attendance/monthly' },

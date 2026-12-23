@@ -339,7 +339,7 @@ export default function AttendanceOverviewPage() {
       </div>
 
       {/* Bottom Module Shortcut Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           {
             title: 'Office Attendance',
@@ -354,6 +354,13 @@ export default function AttendanceOverviewPage() {
             href: '/attendance/field',
             icon: Navigation,
             color: 'bg-white text-slate-800 border-slate-200',
+          },
+          {
+            title: 'Shifts & Weekly Roster',
+            sub: 'Flexible Shifts & Excel',
+            href: '/attendance/shifts',
+            icon: Clock,
+            color: 'bg-indigo-50 text-indigo-700 border-indigo-200',
           },
           {
             title: 'Leave Management',
