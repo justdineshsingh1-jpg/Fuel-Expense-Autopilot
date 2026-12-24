@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Search, Camera, MapPin, Wrench } from 'lucide-react';
 import { AttendanceStatusBadge } from './AttendanceWidgets';
 import type { DailyAttendanceRow } from '@/lib/attendanceStore';
@@ -36,6 +36,12 @@ export function DailyAttendanceTable({
   rightHeaderSlot?: React.ReactNode;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const showDateColumn = useMemo(() => {
+    const distinctDates = new Set(rows.map((r) => r.date));
+    return distinctDates.size > 1;
+  }, [rows]);
+  const [visibleLimit, setVisibleLimit] = useState(250);
+  const visibleRows = useMemo(() => rows.slice(0, visibleLimit), [rows, visibleLimit]);
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -111,6 +117,7 @@ export function DailyAttendanceTable({
           <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px]">
             <tr>
               <th className="px-4 py-2.5 text-left font-bold">#</th>
+              {showDateColumn && <th className="px-4 py-2.5 text-left font-bold">Date</th>}
               <th className="px-4 py-2.5 text-left font-bold">Employee</th>
               <th className="px-4 py-2.5 text-left font-bold">Department</th>
               <th className="px-4 py-2.5 text-left font-bold">Assigned Shift</th>
@@ -124,12 +131,12 @@ export function DailyAttendanceTable({
           <tbody className="divide-y divide-slate-100 bg-white">
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                <td colSpan={showDateColumn ? 10 : 9} className="px-4 py-10 text-center text-slate-500">
                   No employees match the selected filters.
                 </td>
               </tr>
             ) : (
-              rows.map((r, idx) => {
+              visibleRows.map((r, idx) => {
                 const initials = r.employeeName
                   .trim()
                   .split(/\s+/)
@@ -138,8 +145,13 @@ export function DailyAttendanceTable({
                   .join('')
                   .toUpperCase();
                 return (
-                  <tr key={r.employeeId} className="hover:bg-slate-50/70 transition-colors">
+                  <tr key={`${r.employeeId}_${r.date}`} className="hover:bg-slate-50/70 transition-colors">
                     <td className="px-4 py-2.5 text-slate-400 font-semibold">{idx + 1}</td>
+                    {showDateColumn && (
+                      <td className="px-4 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
+                        {r.date}
+                      </td>
+                    )}
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2.5">
                         <div
@@ -243,6 +255,20 @@ export function DailyAttendanceTable({
           </tbody>
         </table>
       </div>
+      {rows.length > visibleRows.length && (
+        <div className="px-4 py-2.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+          <span>
+            Showing {visibleRows.length} of {rows.length} entries (full dataset is included in Excel export).
+          </span>
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((v) => v + 500)}
+            className="px-3 py-1 rounded-md bg-white border border-slate-200 font-bold text-blue-700 hover:bg-blue-50"
+          >
+            Load 500 More
+          </button>
+        </div>
+      )}
 
       {previewUrl && (
         <div

@@ -1203,6 +1203,144 @@ async function fetchTripLogsWindow(params: {
   return rows;
 }
 
+function summarizeAttendanceRows(rows: DailyAttendanceRow[]) {
+  const presentStatuses = new Set<AttendanceStatus>(['present', 'late', 'in_office', 'on_duty', 'half_day']);
+  return {
+    totalEmployees: rows.length,
+    officeCount: rows.filter((r) => r.staffType === 'office').length,
+    fieldCount: rows.filter((r) => r.staffType === 'field').length,
+    presentToday: rows.filter((r) => presentStatuses.has(r.status)).length,
+    absent: rows.filter((r) => r.status === 'absent').length,
+    onLeave: rows.filter((r) => r.status === 'leave').length,
+    weeklyOff: rows.filter((r) => r.status === 'weekly_off').length,
+    holiday: rows.filter((r) => r.status === 'holiday').length,
+    onDuty: rows.filter((r) => r.status === 'on_duty').length,
+    inOffice: rows.filter((r) => r.status === 'in_office').length,
+    lateArrivals: rows.filter((r) => r.isLate || r.status === 'late').length,
+    incompleteShifts: rows.filter((r) => r.status === 'incomplete').length,
+    attendanceRatePercent:
+      rows.length > 0 ? Math.round((rows.filter((r) => presentStatuses.has(r.status)).length / rows.length) * 100) : 0,
+  };
+}
+
+export async function getAttendanceRangeData(fromDateInput: string, toDateInput: string) {
+  const todayIst = getTodayIstIso();
+  const rawFrom = /^\d{4}-\d{2}-\d{2}$/.test(fromDateInput) ? fromDateInput : todayIst;
+  const rawTo = /^\d{4}-\d{2}-\d{2}$/.test(toDateInput) ? toDateInput : rawFrom;
+  const fromDate = rawFrom <= rawTo ? rawFrom : rawTo;
+  const toDate = rawFrom <= rawTo ? rawTo : rawFrom;
+
+  // Build inclusive list of dates (max 62 days to keep response fast)
+  const dates: string[] = [];
+  let cursor = fromDate;
+  while (cursor <= toDate && dates.length < 62) {
+    dates.push(cursor);
+    cursor = shiftDateIso(cursor, 1);
+  }
+  const effectiveTo = dates[dates.length - 1] || toDate;
+  const prevMinDate = shiftDateIso(fromDate, -1);
+  const nextMaxDate = shiftDateIso(effectiveTo, 1);
+  const monthsNeeded = Array.from(
+    new Set([...dates.map((d) => d.slice(0, 7)), prevMinDate.slice(0, 7), nextMaxDate.slice(0, 7)])
+  );
+
+  const [
+    roster,
+    policy,
+    leaves,
+    holidays,
+    corrections,
+    weeklyPatterns,
+    shiftTemplates,
+    trips,
+    ...punchAndRosterArrays
+  ] = await Promise.all([
+    loadUnifiedStaffRoster(),
+    loadPolicy(),
+    loadLeaves(),
+    loadHolidays(),
+    loadCorrections(),
+    loadWeeklyPatterns(),
+    loadShiftTemplates(),
+    fetchTripLogsWindow({
+      fromDate,
+      toDate: effectiveTo,
+      selectCols:
+        'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at, start_odometer_image_url, end_odometer_image_url, start_lat, start_lng',
+    }),
+    ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
+    ...monthsNeeded.map((m) => loadRosterForMonth(m)),
+  ]);
+
+  const allPunches = (punchAndRosterArrays.slice(0, monthsNeeded.length) as BiometricPunch[][]).flat();
+  const allOverrides = (punchAndRosterArrays.slice(monthsNeeded.length) as RosterOverride[][]).flat();
+  const overridesMap = new Map<string, RosterOverride>();
+  for (const ov of allOverrides) {
+    overridesMap.set(`${ov.employeeId}|${ov.date}`, ov);
+  }
+
+  const { tripsByUserDate, punchesByMemberDate } = indexTripsAndPunches(trips, allPunches);
+
+  const holidayMap = new Map<string, CompanyHoliday>();
+  for (const h of holidays) holidayMap.set(h.date, h);
+
+  const correctionMap = new Map<string, AttendanceCorrection>();
+  for (const c of corrections) {
+    if (c.status === 'approved') {
+      correctionMap.set(`${c.employeeId}|${c.date}`, c);
+    }
+  }
+
+  const findLeave = (empId: string, d: string) =>
+    leaves.find((l) => l.status === 'approved' && l.employeeId === empId && l.fromDate <= d && l.toDate >= d);
+
+  const rows: DailyAttendanceRow[] = [];
+  for (const d of dates) {
+    if (d > todayIst) continue;
+    for (const member of roster) {
+      const schedule = resolveEmployeeSchedule({ member, date: d, policy, overridesMap, weeklyPatterns });
+      const prevSchedule = resolveEmployeeSchedule({
+        member,
+        date: shiftDateIso(d, -1),
+        policy,
+        overridesMap,
+        weeklyPatterns,
+      });
+      rows.push(
+        buildDayRow({
+          member,
+          date: d,
+          todayIst,
+          policy,
+          schedule,
+          dayTrips: tripsByUserDate.get(`${member.id}|${d}`) || [],
+          dayPunches: resolveDayPunchesForSchedule({
+            member,
+            date: d,
+            schedule,
+            prevSchedule,
+            punchesByMemberDate,
+          }),
+          approvedLeave: findLeave(member.id, d),
+          holiday: holidayMap.get(d),
+          correction: correctionMap.get(`${member.id}|${d}`),
+        })
+      );
+    }
+  }
+
+  return {
+    fromDate,
+    toDate: effectiveTo,
+    dates,
+    todayIst,
+    policy,
+    shiftTemplates,
+    summary: summarizeAttendanceRows(rows),
+    rows,
+  };
+}
+
 export async function getAttendanceDashboardData(targetDate?: string) {
   const todayIst = getTodayIstIso();
   const date = targetDate || todayIst;
@@ -1299,23 +1437,7 @@ export async function getAttendanceDashboardData(targetDate?: string) {
 
   const rows = computeRowsForDate(date);
   const presentStatuses = new Set<AttendanceStatus>(['present', 'late', 'in_office', 'on_duty', 'half_day']);
-
-  const summary = {
-    totalEmployees: rows.length,
-    officeCount: rows.filter((r) => r.staffType === 'office').length,
-    fieldCount: rows.filter((r) => r.staffType === 'field').length,
-    presentToday: rows.filter((r) => presentStatuses.has(r.status)).length,
-    absent: rows.filter((r) => r.status === 'absent').length,
-    onLeave: rows.filter((r) => r.status === 'leave').length,
-    weeklyOff: rows.filter((r) => r.status === 'weekly_off').length,
-    holiday: rows.filter((r) => r.status === 'holiday').length,
-    onDuty: rows.filter((r) => r.status === 'on_duty').length,
-    inOffice: rows.filter((r) => r.status === 'in_office').length,
-    lateArrivals: rows.filter((r) => r.isLate || r.status === 'late').length,
-    incompleteShifts: rows.filter((r) => r.status === 'incomplete').length,
-    attendanceRatePercent:
-      rows.length > 0 ? Math.round((rows.filter((r) => presentStatuses.has(r.status)).length / rows.length) * 100) : 0,
-  };
+  const summary = summarizeAttendanceRows(rows);
 
   const trend7Days = dates7.map((d) => {
     const dayRows = d === date ? rows : computeRowsForDate(d);
