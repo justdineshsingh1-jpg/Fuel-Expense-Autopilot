@@ -96,7 +96,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _isGpsEnabled = enabled;
         });
         if (!enabled) {
-          GpsPromptService.ensureGpsWithPrompt(context);
+          final isShiftActive = Provider.of<TripProvider>(context, listen: false).isTripActive;
+          GpsPromptService.ensureGpsWithPrompt(
+            context,
+            mandatory: isShiftActive,
+            lockActiveShift: isShiftActive,
+          );
         }
       }
     });
@@ -111,9 +116,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       }
       if (!currentlyOn && mounted) {
+        final isShiftActive = Provider.of<TripProvider>(context, listen: false).isTripActive;
         final turnedOn = await GpsPromptService.ensureGpsWithPrompt(
           context,
-          mandatory: mandatory,
+          mandatory: mandatory || isShiftActive,
+          lockActiveShift: isShiftActive,
         );
         if (mounted) {
           setState(() {
@@ -1005,7 +1012,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: 'Profile'),
         ],
       ),
-      body: RefreshIndicator(
+      body: Stack(
+        children: [
+          RefreshIndicator(
         onRefresh: () async {
           final tripProv = Provider.of<TripProvider>(context, listen: false);
           await tripProv.syncNativeWaypoints();
@@ -1151,8 +1160,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             padding: const EdgeInsets.symmetric(vertical: 14),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
-                          onPressed: () {
-                            _showEndShiftModal(context);
+                          onPressed: () async {
+                            final gpsOk = await Geolocator.isLocationServiceEnabled();
+                            if (!gpsOk) {
+                              if (context.mounted) {
+                                await _checkGpsStatusAndPrompt(mandatory: true);
+                              }
+                              return;
+                            }
+                            if (context.mounted) {
+                              _showEndShiftModal(context);
+                            }
                           },
                           icon: const Icon(Icons.stop, color: Colors.white),
                           label: const Text('END TRIP', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
@@ -1628,6 +1646,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+      if (tripProvider.isTripActive && !_isGpsEnabled)
+        Positioned.fill(
+          child: Material(
+            color: Colors.black.withOpacity(0.84),
+            child: Center(
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 24),
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.location_off_rounded, color: Colors.red, size: 42),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'GPS Required Until Shift Ends',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Your shift is currently active. Location tracking cannot be paused or disabled until you end your shift.\n\nPlease turn ON Phone GPS to unlock the app.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13.5, color: Colors.black87, height: 1.45),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1D5BB5),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.gps_fixed, color: Colors.white),
+                        label: const Text(
+                          'Turn On GPS Now',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                        onPressed: () => _checkGpsStatusAndPrompt(mandatory: true),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
     );
   }
 }

@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
@@ -17,6 +19,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -25,6 +28,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -54,6 +58,7 @@ class PersistentLocationService : Service(), SensorEventListener {
         const val OFFLINE_NOTIFICATION_ID = 7703
         const val APP_CLOSED_NOTIFICATION_ID = 7704
         const val BLOCKED_NOTIFICATION_ID = 7705
+        const val GPS_DISABLED_NOTIFICATION_ID = 7706
         const val ACTION_START = "com.dhanpurna.fuelapp.ACTION_START_TRACKING"
         const val ACTION_STOP = "com.dhanpurna.fuelapp.ACTION_STOP_TRACKING"
         const val ACTION_REFRESH_PROFILE = "com.dhanpurna.fuelapp.ACTION_REFRESH_PROFILE"
@@ -128,6 +133,8 @@ class PersistentLocationService : Service(), SensorEventListener {
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var gpsProviderReceiver: BroadcastReceiver? = null
+    private var isGpsProviderDisabled = false
     private var isCurrentlyOffline = false
     private var serviceStartedMs: Long = 0L
     private var lastWakeMs: Long = 0L
@@ -191,8 +198,98 @@ class PersistentLocationService : Service(), SensorEventListener {
                 }
             }
             val nextTickMs = if (isStationaryLowPowerGps) 240_000L else 60_000L
+            checkGpsProviderState()
             watchdogHandler.postDelayed(this, nextTickMs)
         }
+    }
+
+    private fun isSystemGpsEnabled(): Boolean {
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun checkGpsProviderState() {
+        if (!TrackerEngine.isActive(applicationContext)) return
+        val enabled = isSystemGpsEnabled()
+        if (!enabled && !isGpsProviderDisabled) {
+            isGpsProviderDisabled = true
+            showGpsDisabledAlarmNotification()
+            TrackerEngine.queueAlertThrottled(
+                applicationContext,
+                "agent_offline",
+                "Surveyor turned OFF phone GPS Location during active shift!"
+            )
+            TrackerEngine.flushPendingAlertsAsync(applicationContext)
+        } else if (enabled && isGpsProviderDisabled) {
+            isGpsProviderDisabled = false
+            cancelNotification(GPS_DISABLED_NOTIFICATION_ID)
+            TrackerEngine.queueAlertThrottled(
+                applicationContext,
+                "agent_online",
+                "Surveyor re-enabled phone GPS Location."
+            )
+            TrackerEngine.flushPendingAlertsAsync(applicationContext)
+            requestSingleFreshFix(confirmSingleMacro = true)
+        }
+    }
+
+    private fun startGpsProviderMonitor() {
+        if (gpsProviderReceiver != null) return
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                checkGpsProviderState()
+            }
+        }
+        gpsProviderReceiver = rx
+        val filter = IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(rx, filter)
+            }
+        } catch (_: Exception) {}
+        checkGpsProviderState()
+    }
+
+    private fun showGpsDisabledAlarmNotification() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val settingsIntent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            val pi = PendingIntent.getActivity(
+                this,
+                7706,
+                settingsIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val body = "GPS Location was turned OFF mid-shift. Tap immediately to turn Location ON; Admin has been notified."
+            val notif = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+                .setContentTitle("GPS Required Until Shift Ends")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(GPS_DISABLED_NOTIFICATION_ID, notif)
+        } catch (_: Exception) {}
     }
 
     override fun onCreate() {
@@ -232,6 +329,7 @@ class PersistentLocationService : Service(), SensorEventListener {
         startHardwareSensors()
         startLocationUpdates()
         startNetworkMonitor()
+        startGpsProviderMonitor()
         startWatchdog()
         TrackingWatchdogJobService.ensurePeriodicWatchdog(applicationContext)
         requestSingleFreshFix(confirmSingleMacro = true)
@@ -709,6 +807,12 @@ class PersistentLocationService : Service(), SensorEventListener {
             }
         }
         disarmExitGeofence()
+        gpsProviderReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {}
+            gpsProviderReceiver = null
+        }
         networkCallback?.let {
             try {
                 connectivityManager?.unregisterNetworkCallback(it)
@@ -731,6 +835,7 @@ class PersistentLocationService : Service(), SensorEventListener {
         cancelNotification(OFFLINE_NOTIFICATION_ID)
         cancelNotification(APP_CLOSED_NOTIFICATION_ID)
         cancelNotification(BLOCKED_NOTIFICATION_ID)
+        cancelNotification(GPS_DISABLED_NOTIFICATION_ID)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)

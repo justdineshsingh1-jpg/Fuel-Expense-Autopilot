@@ -27,6 +27,7 @@ class GpsPromptService {
   static Future<bool> ensureGpsWithPrompt(
     BuildContext context, {
     bool mandatory = false,
+    bool lockActiveShift = false,
   }) async {
     bool isGpsOn = await Geolocator.isLocationServiceEnabled();
     if (isGpsOn) {
@@ -37,7 +38,7 @@ class GpsPromptService {
       return true;
     }
 
-    if (!mandatory) {
+    if (!mandatory && !lockActiveShift) {
       // Avoid nagging on every micro-resume if agent recently dismissed
       if (_lastDismissedAt != null &&
           DateTime.now().difference(_lastDismissedAt!).inMinutes < 2) {
@@ -53,8 +54,10 @@ class GpsPromptService {
     try {
       final bool? turnedOn = await showDialog<bool>(
         context: context,
-        barrierDismissible: !mandatory,
-        builder: (ctx) => AlertDialog(
+        barrierDismissible: !mandatory && !lockActiveShift,
+        builder: (ctx) => PopScope(
+          canPop: !lockActiveShift,
+          child: AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
@@ -67,29 +70,32 @@ class GpsPromptService {
                 child: const Icon(Icons.location_off_rounded, color: Colors.red, size: 24),
               ),
               const SizedBox(width: 10),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'GPS Location is Disabled',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                  lockActiveShift ? 'GPS Locked During Active Shift' : 'GPS Location is Disabled',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
                 ),
               ),
             ],
           ),
-          content: const Text(
-            'Your GPS location is currently turned off.\n\nPlease enable GPS / Location Accuracy so your live trip route and travel distance can be recorded properly.',
-            style: TextStyle(fontSize: 14, color: Colors.black87, height: 1.4),
+          content: Text(
+            lockActiveShift
+                ? 'Your shift is currently active.\n\nGPS cannot remain disabled until your shift ends. Turn ON Location now to continue using the app.'
+                : 'Your GPS location is currently turned off.\n\nPlease enable GPS / Location Accuracy so your live trip route and travel distance can be recorded properly.',
+            style: const TextStyle(fontSize: 14, color: Colors.black87, height: 1.4),
           ),
           actions: [
-            TextButton(
-              onPressed: () {
-                _lastDismissedAt = DateTime.now();
-                Navigator.pop(ctx, false);
-              },
-              child: Text(
-                mandatory ? 'Cancel' : 'Later',
-                style: const TextStyle(color: Colors.grey),
+            if (!lockActiveShift)
+              TextButton(
+                onPressed: () {
+                  _lastDismissedAt = DateTime.now();
+                  Navigator.pop(ctx, false);
+                },
+                child: Text(
+                  mandatory ? 'Cancel' : 'Later',
+                  style: const TextStyle(color: Colors.grey),
+                ),
               ),
-            ),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1D5BB5),
@@ -107,12 +113,13 @@ class GpsPromptService {
                   await Future.delayed(const Duration(milliseconds: 500));
                   ok = await Geolocator.isLocationServiceEnabled();
                 }
-                if (ctx.mounted) {
+                if (ctx.mounted && (!lockActiveShift || ok)) {
                   Navigator.pop(ctx, ok);
                 }
               },
             ),
           ],
+          ),
         ),
       );
 

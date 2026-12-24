@@ -4,7 +4,23 @@ import { updateCachedTripLocation } from '@/lib/routeLocationResolver';
 import { getAllConfiguredDbNodes, getOrderedDbWriteTargets } from '@/lib/failoverManager';
 import { upsertLivePosition } from '@/lib/livePositionStore';
 import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
-import { getTodayIstIso, normalizeCaptureTimestampToUtc } from '@/lib/attendanceStore';
+import { getTodayIstIso, normalizeCaptureTimestampToUtc, parseIstTimestampToIso } from '@/lib/attendanceStore';
+
+function normalizeAndSortWaypoints(rawWaypoints: any[]): any[] {
+  if (!Array.isArray(rawWaypoints)) return [];
+  return rawWaypoints
+    .filter((w) => w && Number(w.lat) && Number(w.lng))
+    .map((w) => ({
+      ...w,
+      timestamp: w.timestamp ? parseIstTimestampToIso(String(w.timestamp)) || w.timestamp : w.timestamp,
+    }))
+    .sort((a, b) => {
+      const tA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+      const tB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+      if (!Number.isNaN(tA) && !Number.isNaN(tB) && tA !== tB) return tA - tB;
+      return String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+    });
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -409,6 +425,7 @@ export async function POST(request: Request) {
           }
         }
 
+        wps = normalizeAndSortWaypoints(wps);
         const lastWp = wps.length > 0 ? wps[wps.length - 1] : null;
         if (targetId && wps.length > 0) {
           try {
@@ -577,9 +594,10 @@ export async function POST(request: Request) {
       let surveyKm = 0;
 
       // GPS WAYPOINTS & ROUTE VALIDATION
-      if (body.waypoints && body.waypoints.length >= 2) {
-        const transitPoints = body.waypoints.filter((w: any) => w.mode === 'transit' || !w.mode);
-        const surveyPoints = body.waypoints.filter((w: any) => w.mode === 'survey');
+      const cleanEndWaypoints = Array.isArray(body.waypoints) ? normalizeAndSortWaypoints(body.waypoints) : [];
+      if (cleanEndWaypoints.length >= 2) {
+        const transitPoints = cleanEndWaypoints.filter((w: any) => w.mode === 'transit' || !w.mode);
+        const surveyPoints = cleanEndWaypoints.filter((w: any) => w.mode === 'survey');
 
         // A. TRANSIT LEG -> OSRM Mapping with Haversine Fallback
         if (transitPoints.length >= 2) {
@@ -661,8 +679,8 @@ export async function POST(request: Request) {
         // Save waypoints to Storage bucket for RouteMap rendering (by tripId and by userId_date)
         try {
           const tripIdKey = existingTrip?.id || tripTargetId;
-          const logDate = existingTrip?.log_date || new Date().toISOString().split('T')[0];
-          const mapBuffer = Buffer.from(JSON.stringify({ waypoints: body.waypoints }));
+          const logDate = existingTrip?.log_date || getTodayIstIso();
+          const mapBuffer = Buffer.from(JSON.stringify({ waypoints: cleanEndWaypoints }));
 
           if (tripIdKey) {
             await supabaseAdmin.storage
@@ -674,7 +692,7 @@ export async function POST(request: Request) {
             .upload(`map_history/${body.user_id}_${logDate}.json`, mapBuffer, { contentType: 'application/json', upsert: true });
 
           if (tripIdKey) {
-            await updateCachedTripLocation(tripIdKey, body.waypoints, claimedDistance);
+            await updateCachedTripLocation(tripIdKey, cleanEndWaypoints, claimedDistance);
           }
         } catch (storageErr) {
           console.error("Storage upload error for map_history:", storageErr);
