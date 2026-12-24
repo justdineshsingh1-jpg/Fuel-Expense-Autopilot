@@ -1,6 +1,8 @@
 import { supabaseAdmin } from './supabaseAdmin';
 
+const BUCKET = 'fuel-receipts';
 const LIVE_POSITIONS_PATH = 'live/agent_positions.json';
+const LIVE_AGENTS_DIR = 'live/agents';
 
 export interface LiveTrailPoint {
   lat: number;
@@ -24,6 +26,11 @@ export interface LivePositionSnapshot {
   trail?: LiveTrailPoint[];
 }
 
+function agentPosPath(userId: string): string {
+  const safe = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${LIVE_AGENTS_DIR}/${safe}.json`;
+}
+
 function approxMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const dLat = (lat2 - lat1) * 111139.0;
   const dLng = (lng2 - lng1) * 111139.0 * Math.cos((lat1 * Math.PI) / 180);
@@ -37,28 +44,99 @@ function toIstDateIso(isoStr?: string | null): string {
   return new Date(ms + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
 }
 
-export async function loadLivePositionsMap(): Promise<Record<string, LivePositionSnapshot>> {
+async function loadLegacyPositionsMap(): Promise<Record<string, LivePositionSnapshot>> {
   try {
-    const { data, error } = await supabaseAdmin.storage
-      .from('fuel-receipts')
-      .download(LIVE_POSITIONS_PATH);
+    const { data, error } = await supabaseAdmin.storage.from(BUCKET).download(LIVE_POSITIONS_PATH);
     if (!error && data) {
       const parsed = JSON.parse(await data.text());
-      if (parsed && typeof parsed === 'object') {
-        return parsed;
-      }
+      if (parsed && typeof parsed === 'object') return parsed;
     }
   } catch (_) {}
   return {};
 }
 
+export async function loadLivePositionForUser(userId: string): Promise<LivePositionSnapshot | null> {
+  if (!userId) return null;
+  try {
+    const { data, error } = await supabaseAdmin.storage.from(BUCKET).download(agentPosPath(userId));
+    if (!error && data) {
+      const parsed = JSON.parse(await data.text());
+      if (parsed && typeof parsed === 'object') return parsed as LivePositionSnapshot;
+    }
+  } catch (_) {}
+  const legacy = await loadLegacyPositionsMap();
+  return legacy[userId] || null;
+}
+
+/**
+ * Loads live positions across agents using per-user sharded files (`live/agents/{userId}.json`)
+ * so 200+ concurrent agents never contend on a single blob.
+ */
+export async function loadLivePositionsMap(options?: {
+  includeTrails?: boolean;
+  activeSinceIso?: string;
+}): Promise<Record<string, LivePositionSnapshot>> {
+  const includeTrails = options?.includeTrails ?? false;
+  const activeSinceMs = options?.activeSinceIso ? new Date(options.activeSinceIso).getTime() : 0;
+  const result: Record<string, LivePositionSnapshot> = {};
+
+  try {
+    const { data: files } = await supabaseAdmin.storage
+      .from(BUCKET)
+      .list(LIVE_AGENTS_DIR, { limit: 1000 });
+
+    const targetFiles = (files || []).filter((f) => {
+      if (!f.name || !f.name.endsWith('.json')) return false;
+      if (activeSinceMs > 0 && f.updated_at) {
+        const upMs = new Date(f.updated_at).getTime();
+        if (!Number.isNaN(upMs) && upMs < activeSinceMs) return false;
+      }
+      return true;
+    });
+
+    const BATCH = 25;
+    for (let i = 0; i < targetFiles.length; i += BATCH) {
+      const slice = targetFiles.slice(i, i + BATCH);
+      const downloads = await Promise.allSettled(
+        slice.map(async (f) => {
+          const { data, error } = await supabaseAdmin.storage
+            .from(BUCKET)
+            .download(`${LIVE_AGENTS_DIR}/${f.name}`);
+          if (error || !data) return null;
+          return JSON.parse(await data.text()) as LivePositionSnapshot;
+        })
+      );
+      for (const d of downloads) {
+        if (d.status === 'fulfilled' && d.value?.user_id) {
+          const snap = d.value;
+          result[snap.user_id] = includeTrails ? snap : { ...snap, trail: undefined };
+        }
+      }
+    }
+  } catch (_) {}
+
+  // Fallback for any agent whose last ping pre-dates sharding
+  if (Object.keys(result).length === 0) {
+    const legacy = await loadLegacyPositionsMap();
+    for (const [uid, snap] of Object.entries(legacy)) {
+      if (!snap) continue;
+      result[uid] = includeTrails ? snap : { ...snap, trail: undefined };
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Writes ONLY this agent's sharded file (`live/agents/{userId}.json`) so 200+ concurrent
+ * heartbeats/GPS pings never overwrite one another or hit Storage size bottlenecks.
+ */
 export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promise<void> {
   if (!snapshot.user_id || !snapshot.lat || !snapshot.lng || snapshot.lat === 0 || snapshot.lng === 0) {
     return;
   }
   try {
-    const existing = await loadLivePositionsMap();
-    const prev = existing[snapshot.user_id];
+    const prev = await loadLivePositionForUser(snapshot.user_id);
 
     const isStartingNew = snapshot.event_type === 'shift_start';
     const hasTrip = Boolean(snapshot.trip_id);
@@ -71,7 +149,7 @@ export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promis
         ((hasTrip && prev.trip_id === snapshot.trip_id) ||
           (!hasTrip && !prev.trip_id && sameIstDate))
     );
-    const prevTrail: LiveTrailPoint[] = sameTrip && Array.isArray(prev.trail) ? prev.trail : [];
+    const prevTrail: LiveTrailPoint[] = sameTrip && Array.isArray(prev?.trail) ? prev!.trail! : [];
 
     const nextTrail = [...prevTrail];
     const lastPt = nextTrail.length > 0 ? nextTrail[nextTrail.length - 1] : null;
@@ -86,8 +164,7 @@ export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promis
     }
     const cappedTrail = nextTrail.length > 1500 ? nextTrail.slice(nextTrail.length - 1500) : nextTrail;
 
-    // Never inherit distance_km or trip_id from an ended/yesterday shift during a presence check-in
-    existing[snapshot.user_id] = {
+    const updatedSnap: LivePositionSnapshot = {
       ...snapshot,
       trip_id: snapshot.trip_id || null,
       distance_km:
@@ -101,8 +178,8 @@ export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promis
     };
 
     await supabaseAdmin.storage
-      .from('fuel-receipts')
-      .upload(LIVE_POSITIONS_PATH, Buffer.from(JSON.stringify(existing)), {
+      .from(BUCKET)
+      .upload(agentPosPath(snapshot.user_id), Buffer.from(JSON.stringify(updatedSnap)), {
         contentType: 'application/json',
         upsert: true,
       });

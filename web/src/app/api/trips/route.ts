@@ -155,38 +155,47 @@ export async function GET(request: Request) {
 
     await Promise.allSettled(
       dbNodes.map(async (node) => {
-        let query = node.client
-          .from('trip_logs')
-          .select('*, users (full_name, employee_code, department, vehicle_details)')
-          .order('created_at', { ascending: false });
+        let offset = 0;
+        const PAGE = 1000;
+        const MAX_TRIPS = 5000;
+        while (offset < MAX_TRIPS) {
+          let query = node.client
+            .from('trip_logs')
+            .select('*, users (full_name, employee_code, department, vehicle_details)')
+            .order('created_at', { ascending: false })
+            .range(offset, offset + PAGE - 1);
 
-        if (id) {
-          query = query.eq('id', id);
-        }
-        if (userId) {
-          query = query.eq('user_id', userId);
-        }
-        if (allowedUserIds !== null && allowedUserIds.length > 0) {
-          query = query.in('user_id', allowedUserIds);
-        }
-        if (status && status !== 'all') {
-          if (status.includes(',')) {
-            query = query.in('approval_status', status.split(',').map((s: string) => s.trim()));
-          } else {
-            query = query.eq('approval_status', status);
+          if (id) {
+            query = query.eq('id', id);
           }
-        }
+          if (userId) {
+            query = query.eq('user_id', userId);
+          }
+          if (allowedUserIds !== null && allowedUserIds.length > 0) {
+            query = query.in('user_id', allowedUserIds);
+          }
+          if (status && status !== 'all') {
+            if (status.includes(',')) {
+              query = query.in('approval_status', status.split(',').map((s: string) => s.trim()));
+            } else {
+              query = query.eq('approval_status', status);
+            }
+          }
 
-        const { data, error } = await query;
-        if (error) {
-          if (node.id === 'primary' && dbNodes.length === 1) throw error;
-          return;
-        }
-        for (const row of data || []) {
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            merged.push(row);
+          const { data, error } = await query;
+          if (error) {
+            if (node.id === 'primary' && dbNodes.length === 1) throw error;
+            break;
           }
+          if (!data || data.length === 0) break;
+          for (const row of data) {
+            if (!seen.has(row.id)) {
+              seen.add(row.id);
+              merged.push(row);
+            }
+          }
+          if (data.length < PAGE || id) break;
+          offset += PAGE;
         }
       })
     );

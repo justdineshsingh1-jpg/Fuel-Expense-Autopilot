@@ -142,7 +142,7 @@ function MapViewportController({
   const latestRef = useRef({ agents, selectedAgent, polyline });
   latestRef.current = { agents, selectedAgent, polyline };
   const selectedId = selectedAgent?.userId || null;
-  const polylineLen = polyline.length;
+  const hasRoutePoly = polyline.length >= 2;
 
   useEffect(() => {
     const { agents: curAgents, selectedAgent: curSelected, polyline: curPoly } = latestRef.current;
@@ -167,7 +167,7 @@ function MapViewportController({
       );
       map.fitBounds(bounds, { padding: [45, 45], maxZoom: 14 });
     }
-  }, [selectedId, polylineLen, focusTrigger, map]);
+  }, [selectedId, hasRoutePoly, focusTrigger, map]);
 
   return null;
 }

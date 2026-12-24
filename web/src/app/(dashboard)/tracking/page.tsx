@@ -70,6 +70,9 @@ export default function AgentLocationDashboardPage() {
   const [focusTrigger, setFocusTrigger] = useState<number>(0);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
   const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
+  const [fleetSearch, setFleetSearch] = useState<string>('');
+  const focusedUserIdRef = useRef<string | null>(null);
+  focusedUserIdRef.current = focusedUserId;
 
   useEffect(() => {
     if (!isFullScreen) return;
@@ -121,13 +124,17 @@ export default function AgentLocationDashboardPage() {
   }, [user?.id, user?.role]);
 
   const fetchTrackingData = useCallback(
-    async (silent = false) => {
+    async (silent = false, overrideFocusId?: string | null) => {
       if (!user?.id) return;
       if (!silent) setLoading(true);
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       try {
+        const focusId =
+          selectedUserFilter !== 'ALL'
+            ? selectedUserFilter
+            : overrideFocusId ?? focusedUserIdRef.current ?? '';
 
         const qs = new URLSearchParams({
           date: selectedDate,
@@ -135,6 +142,7 @@ export default function AgentLocationDashboardPage() {
           viewerId: user.id,
           viewerRole: user.role,
         });
+        if (focusId) qs.set('focusUserId', focusId);
         if (!isTeamLeaderViewer && selectedTeamLeaderFilter !== 'ALL') {
           qs.set('teamLeaderId', selectedTeamLeaderFilter);
         }
@@ -182,6 +190,7 @@ export default function AgentLocationDashboardPage() {
   useEffect(() => {
     if (!autoRefresh || !isTodaySelected) return;
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       fetchTrackingData(true);
     }, 15_000);
     return () => clearInterval(timer);
@@ -192,9 +201,24 @@ export default function AgentLocationDashboardPage() {
     [agents, focusedUserId]
   );
 
+  const visibleFleetList = useMemo(() => {
+    const q = fleetSearch.trim().toLowerCase();
+    if (!q) return agents;
+    return agents.filter(
+      (a) =>
+        a.employeeName.toLowerCase().includes(q) ||
+        a.employeeCode.toLowerCase().includes(q) ||
+        (a.address || '').toLowerCase().includes(q)
+    );
+  }, [agents, fleetSearch]);
+
   const handleSelectAgent = (userId: string) => {
     setFocusedUserId(userId);
     setFocusTrigger((v) => v + 1);
+    const existing = agents.find((a) => a.userId === userId);
+    if (!existing || existing.waypoints.length <= 2) {
+      fetchTrackingData(true, userId);
+    }
   };
 
   const formatClock = (iso: string | null) => {
@@ -582,23 +606,32 @@ export default function AgentLocationDashboardPage() {
             </Card>
           )}
 
-          {/* Quick Agent Switcher (always useful when viewing ALL or monitoring fleet) */}
+          {/* Quick Agent Switcher (supports 200+ fleet with instant search) */}
           <Card className="flex-1 flex flex-col overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-gray-100 flex items-center justify-between bg-slate-50">
-              <span className="text-xs font-bold uppercase text-gray-600">
-                Fleet Status ({agents.length})
-              </span>
-              {isTodaySelected && (
-                <div className="flex items-center gap-2 text-[11px] font-semibold">
-                  <span className="text-emerald-700">{liveCount} Live</span>
-                  <span className="text-amber-700">{closedCount} BG</span>
-                  <span className="text-rose-700">{offlineCount} Off</span>
-                </div>
-              )}
+            <div className="px-3 py-2 border-b border-gray-100 space-y-2 bg-slate-50">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-gray-600">
+                  Fleet Status ({agents.length})
+                </span>
+                {isTodaySelected && (
+                  <div className="flex items-center gap-2 text-[11px] font-semibold">
+                    <span className="text-emerald-700">{liveCount} Live</span>
+                    <span className="text-amber-700">{closedCount} BG</span>
+                    <span className="text-rose-700">{offlineCount} Off</span>
+                  </div>
+                )}
+              </div>
+              <input
+                type="text"
+                value={fleetSearch}
+                onChange={(e) => setFleetSearch(e.target.value)}
+                placeholder="Search agent name / ID / area..."
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
-              {agents.map((a) => {
+              {visibleFleetList.map((a) => {
                 const selected = focusedAgent?.userId === a.userId;
                 return (
                   <button

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { loadLivePositionsMap } from '@/lib/livePositionStore';
+import { loadLivePositionForUser, loadLivePositionsMap } from '@/lib/livePositionStore';
 import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
 import { getAllowedUserIdsForViewer, getTeamMemberIdsForLeader } from '@/lib/teamScope';
 import { resolveShiftTimestamp } from '@/lib/attendanceStore';
@@ -82,6 +82,7 @@ export async function GET(request: Request) {
     const todayIso = getTodayIstIso();
     const targetDate = searchParams.get('date') || todayIso;
     const targetUserId = searchParams.get('userId') || '';
+    const focusUserId = searchParams.get('focusUserId') || '';
     const viewerId = searchParams.get('viewerId');
     const viewerRole = searchParams.get('viewerRole');
     const teamLeaderId = searchParams.get('teamLeaderId');
@@ -107,39 +108,67 @@ export async function GET(request: Request) {
 
     const sixteenHoursAgo = new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString();
 
-    let usersQuery = supabaseAdmin
-      .from('users')
-      .select('id, full_name, employee_code, role, department, vehicle_details, reporting_to, is_active')
-      .order('full_name', { ascending: true });
-    if (targetUserId && targetUserId !== 'ALL') {
-      usersQuery = usersQuery.eq('id', targetUserId);
-    }
+    const fetchUsers = async () => {
+      const rows: any[] = [];
+      let offset = 0;
+      while (offset < 10000) {
+        let q = supabaseAdmin
+          .from('users')
+          .select('id, full_name, employee_code, role, department, vehicle_details, reporting_to, is_active')
+          .order('full_name', { ascending: true })
+          .range(offset, offset + 999);
+        if (targetUserId && targetUserId !== 'ALL') {
+          q = q.eq('id', targetUserId);
+        }
+        const { data, error } = await q;
+        if (error || !data || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 1000 || (targetUserId && targetUserId !== 'ALL')) break;
+        offset += 1000;
+      }
+      return rows;
+    };
 
-    let tripsQuery = supabaseAdmin
-      .from('trip_logs')
-      .select(
-        'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, misc_amount, misc_particulars, approval_status, start_lat, start_lng, end_lat, end_lng, start_capture_timestamp, end_capture_timestamp, created_at, updated_at'
-      )
-      .order('created_at', { ascending: false });
+    const fetchTrips = async () => {
+      const rows: any[] = [];
+      let offset = 0;
+      while (offset < 5000) {
+        let q = supabaseAdmin
+          .from('trip_logs')
+          .select(
+            'id, user_id, log_date, start_reading, end_reading, distance_km, osrm_distance_km, osrm_calculated_km, fuel_amount, misc_amount, misc_particulars, approval_status, start_lat, start_lng, end_lat, end_lng, start_capture_timestamp, end_capture_timestamp, created_at, updated_at'
+          )
+          .order('created_at', { ascending: false })
+          .range(offset, offset + 999);
 
-    if (targetUserId && targetUserId !== 'ALL') {
-      tripsQuery = tripsQuery.eq('user_id', targetUserId);
-    }
+        if (targetUserId && targetUserId !== 'ALL') {
+          q = q.eq('user_id', targetUserId);
+        }
+        if (isToday) {
+          q = q.or(
+            `log_date.eq.${targetDate},and(approval_status.eq.active,created_at.gte.${sixteenHoursAgo})`
+          );
+        } else {
+          q = q.eq('log_date', targetDate);
+        }
 
-    if (isToday) {
-      // Today view: include all shifts logged today PLUS only genuinely active overnight shifts (<16h),
-      // never yesterday's already-ended shifts.
-      tripsQuery = tripsQuery.or(
-        `log_date.eq.${targetDate},and(approval_status.eq.active,created_at.gte.${sixteenHoursAgo})`
-      );
-    } else {
-      tripsQuery = tripsQuery.eq('log_date', targetDate);
-    }
+        const { data, error } = await q;
+        if (error || !data || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 1000) break;
+        offset += 1000;
+      }
+      return rows;
+    };
 
-    const [usersRes, tripsRes, liveMap, alertsRes] = await Promise.all([
-      usersQuery,
-      tripsQuery,
-      isToday ? loadLivePositionsMap() : Promise.resolve({} as Record<string, any>),
+    const activeWindowIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const [rawUsers, trips, liveMap, alertsRes] = await Promise.all([
+      fetchUsers(),
+      fetchTrips(),
+      isToday
+        ? loadLivePositionsMap({ includeTrails: false, activeSinceIso: activeWindowIso })
+        : Promise.resolve({} as Record<string, any>),
       isToday
         ? supabaseAdmin.storage
             .from('fuel-receipts')
@@ -147,9 +176,6 @@ export async function GET(request: Request) {
             .catch(() => ({ data: null }))
         : Promise.resolve({ data: null }),
     ]);
-
-    const rawUsers = usersRes.data || [];
-    const trips = tripsRes.data || [];
 
     const latestAlertByUser = new Map<string, { event_type: string; timestamp: string }>();
     if (alertsRes?.data) {
@@ -208,46 +234,62 @@ export async function GET(request: Request) {
       return false;
     });
 
-    // Fetch & stitch same-day route map_history in parallel (preserves earlier route if shift restarted mid-day)
+    // Fetch detailed route map_history + full live trail ONLY for the focused agent
+    // (or specific single user) so 200-employee overview loads in <100 KB without any 40-agent cutoff.
+    const effectiveFocusId: string | null =
+      targetUserId && targetUserId !== 'ALL'
+        ? targetUserId
+        : focusUserId && users.some((u: any) => u.id === focusUserId)
+        ? focusUserId
+        : users.find((u: any) => activeTripByUser.has(u.id))?.id ||
+          users.find((u: any) => latestTripByUser.has(u.id))?.id ||
+          users.find((u: any) => liveMap[u.id]?.lat && liveMap[u.id]?.lng)?.id ||
+          null;
+
     const activeWaypointsByUser = new Map<string, any[]>();
-    if (includeRoutes) {
-      const usersWithTrips = users.filter((u: any) => (routeTripsByUser.get(u.id)?.length || 0) > 0);
-      await Promise.allSettled(
-        usersWithTrips.slice(0, 40).map(async (u: any) => {
-          const userTrips = [...(routeTripsByUser.get(u.id) || [])].sort((a, b) =>
-            String(a.created_at || '').localeCompare(String(b.created_at || ''))
-          );
-          let stitched: any[] = [];
-          const downloads = await Promise.allSettled(
-            userTrips.slice(0, 4).map(async (t) => {
-              const { data } = await supabaseAdmin.storage
-                .from('fuel-receipts')
-                .download(`map_history/${t.id}.json`);
-              if (!data) return [];
-              const parsed = JSON.parse(await data.text());
-              return Array.isArray(parsed?.waypoints) ? parsed.waypoints : [];
-            })
-          );
-          for (const d of downloads) {
-            if (d.status === 'fulfilled' && d.value.length > 0) {
-              stitched = mergeWaypoints(stitched, d.value);
-            }
+    if (includeRoutes && effectiveFocusId) {
+      const [focusedFullSnap] = await Promise.all([
+        isToday ? loadLivePositionForUser(effectiveFocusId) : Promise.resolve(null),
+      ]);
+      if (focusedFullSnap && isToday) {
+        liveMap[effectiveFocusId] = focusedFullSnap;
+      }
+
+      const focusTrips = routeTripsByUser.get(effectiveFocusId) || [];
+      if (focusTrips.length > 0) {
+        const userTrips = [...focusTrips].sort((a, b) =>
+          String(a.created_at || '').localeCompare(String(b.created_at || ''))
+        );
+        let stitched: any[] = [];
+        const downloads = await Promise.allSettled(
+          userTrips.slice(0, 6).map(async (t) => {
+            const { data } = await supabaseAdmin.storage
+              .from('fuel-receipts')
+              .download(`map_history/${t.id}.json`);
+            if (!data) return [];
+            const parsed = JSON.parse(await data.text());
+            return Array.isArray(parsed?.waypoints) ? parsed.waypoints : [];
+          })
+        );
+        for (const d of downloads) {
+          if (d.status === 'fulfilled' && d.value.length > 0) {
+            stitched = mergeWaypoints(stitched, d.value);
           }
-          if (stitched.length > 0) {
-            activeWaypointsByUser.set(u.id, stitched);
-            return;
-          }
+        }
+        if (stitched.length > 0) {
+          activeWaypointsByUser.set(effectiveFocusId, stitched);
+        } else {
           const { data: byDate } = await supabaseAdmin.storage
             .from('fuel-receipts')
-            .download(`map_history/${u.id}_${targetDate}.json`);
+            .download(`map_history/${effectiveFocusId}_${targetDate}.json`);
           if (byDate) {
             const parsed = JSON.parse(await byDate.text());
             if (Array.isArray(parsed?.waypoints) && parsed.waypoints.length > 0) {
-              activeWaypointsByUser.set(u.id, parsed.waypoints);
+              activeWaypointsByUser.set(effectiveFocusId, parsed.waypoints);
             }
           }
-        })
-      );
+        }
+      }
     }
 
     const coordCache = globalGeoStore.__liveMapGeoCache!;
@@ -299,9 +341,9 @@ export async function GET(request: Request) {
           const sameTrip = lastTrip
             ? !liveSnap.trip_id || liveSnap.trip_id === lastTrip.id
             : liveSnap.event_type !== 'presence';
-          if (sameTrip && Array.isArray(liveSnap.trail) && liveSnap.trail.length > 0) {
+          if (u.id === effectiveFocusId && sameTrip && Array.isArray(liveSnap.trail) && liveSnap.trail.length > 0) {
             wps = mergeWaypoints(wps, liveSnap.trail);
-          } else if (liveSnap.lat && liveSnap.lng) {
+          } else if (u.id === effectiveFocusId && liveSnap.lat && liveSnap.lng) {
             wps = mergeWaypoints(wps, [
               {
                 lat: Number(liveSnap.lat),
@@ -422,7 +464,7 @@ export async function GET(request: Request) {
         );
 
         let visitedLocations = '';
-        if (targetUserId && targetUserId !== 'ALL' && wps.length > 0) {
+        if (u.id === effectiveFocusId && wps.length > 0) {
           visitedLocations = (await summarizeWaypointsLocations(wps, claimedKm, coordCache)) || address;
         } else if (lastTrip?.misc_particulars && !String(lastTrip.misc_particulars).toLowerCase().includes('ended via app')) {
           visitedLocations = String(lastTrip.misc_particulars);

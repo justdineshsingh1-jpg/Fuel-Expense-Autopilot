@@ -6,7 +6,7 @@ import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
 export const dynamic = 'force-dynamic';
 
 const ALERTS_PATH = 'alerts/agent_alerts.json';
-const MAX_ALERTS = 80;
+const MAX_ALERTS = 250;
 
 function getIstDateStr(isoOrDate?: string | Date | null): string {
   const d = isoOrDate ? new Date(isoOrDate) : new Date();

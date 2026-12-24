@@ -794,11 +794,24 @@ export async function recordBiometricPunches(
 }
 
 export async function loadUnifiedStaffRoster(): Promise<UnifiedStaffMember[]> {
-  const [usersRes, officeStaff] = await Promise.all([
-    supabaseAdmin
-      .from('users')
-      .select('id, employee_code, full_name, role, department, is_active, shift_start_time, shift_end_time')
-      .order('full_name', { ascending: true }),
+  const [usersData, officeStaff] = await Promise.all([
+    (async () => {
+      const rows: any[] = [];
+      let offset = 0;
+      const PAGE = 1000;
+      while (offset < 10000) {
+        const { data, error } = await supabaseAdmin
+          .from('users')
+          .select('id, employee_code, full_name, role, department, is_active, shift_start_time, shift_end_time')
+          .order('full_name', { ascending: true })
+          .range(offset, offset + PAGE - 1);
+        if (error || !data || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < PAGE) break;
+        offset += PAGE;
+      }
+      return rows;
+    })(),
     loadOfficeStaff(),
   ]);
 
@@ -824,7 +837,7 @@ export async function loadUnifiedStaffRoster(): Promise<UnifiedStaffMember[]> {
     });
   }
 
-  for (const u of usersRes.data || []) {
+  for (const u of usersData) {
     if (u.is_active === false) continue;
     // Field Executives come from field_agent role; also include non-field portal staff ONLY if not duplicated in office_staff
     if (u.role !== 'field_agent') continue;
@@ -1165,6 +1178,31 @@ function buildDayRow(params: {
   };
 }
 
+async function fetchTripLogsWindow(params: {
+  fromDate: string;
+  toDate: string;
+  selectCols: string;
+}): Promise<any[]> {
+  const rows: any[] = [];
+  const PAGE = 1000;
+  let offset = 0;
+  while (offset < 25000) {
+    const { data, error } = await supabaseAdmin
+      .from('trip_logs')
+      .select(params.selectCols)
+      .gte('log_date', params.fromDate)
+      .lte('log_date', params.toDate)
+      .neq('approval_status', 'abandoned')
+      .order('log_date', { ascending: true })
+      .range(offset, offset + PAGE - 1);
+    if (error || !data || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < PAGE) break;
+    offset += PAGE;
+  }
+  return rows;
+}
+
 export async function getAttendanceDashboardData(targetDate?: string) {
   const todayIst = getTodayIstIso();
   const date = targetDate || todayIst;
@@ -1185,7 +1223,7 @@ export async function getAttendanceDashboardData(targetDate?: string) {
     devices,
     weeklyPatterns,
     shiftTemplates,
-    tripsRes,
+    trips,
     ...punchAndRosterArrays
   ] = await Promise.all([
     loadUnifiedStaffRoster(),
@@ -1196,19 +1234,15 @@ export async function getAttendanceDashboardData(targetDate?: string) {
     loadDevices(),
     loadWeeklyPatterns(),
     loadShiftTemplates(),
-    supabaseAdmin
-      .from('trip_logs')
-      .select(
-        'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at, start_odometer_image_url, end_odometer_image_url, start_lat, start_lng'
-      )
-      .gte('log_date', minDate)
-      .lte('log_date', date)
-      .neq('approval_status', 'abandoned'),
+    fetchTripLogsWindow({
+      fromDate: minDate,
+      toDate: date,
+      selectCols:
+        'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at, start_odometer_image_url, end_odometer_image_url, start_lat, start_lng',
+    }),
     ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
     ...monthsNeeded.map((m) => loadRosterForMonth(m)),
   ]);
-
-  const trips = tripsRes.data || [];
   const allPunches = (punchAndRosterArrays.slice(0, monthsNeeded.length) as BiometricPunch[][]).flat();
   const allOverrides = (punchAndRosterArrays.slice(monthsNeeded.length) as RosterOverride[][]).flat();
   const overridesMap = new Map<string, RosterOverride>();
@@ -1343,7 +1377,7 @@ export async function getMonthlyAttendanceData(monthYm: string, staffTypeFilter:
   const nextMonthYm = shiftDateIso(toDate, 1).slice(0, 7);
   const monthsNeeded = Array.from(new Set([prevMonthYm, monthYm, nextMonthYm]));
 
-  const [rosterAll, policy, leaves, holidays, corrections, weeklyPatterns, tripsRes, ...punchAndRoster] =
+  const [rosterAll, policy, leaves, holidays, corrections, weeklyPatterns, trips, ...punchAndRoster] =
     await Promise.all([
       loadUnifiedStaffRoster(),
       loadPolicy(),
@@ -1351,21 +1385,18 @@ export async function getMonthlyAttendanceData(monthYm: string, staffTypeFilter:
       loadHolidays(),
       loadCorrections(),
       loadWeeklyPatterns(),
-      supabaseAdmin
-        .from('trip_logs')
-        .select(
-          'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at'
-        )
-        .gte('log_date', fromDate)
-        .lte('log_date', toDate)
-        .neq('approval_status', 'abandoned'),
+      fetchTripLogsWindow({
+        fromDate,
+        toDate,
+        selectCols:
+          'id, user_id, log_date, approval_status, start_capture_timestamp, end_capture_timestamp, submitted_at, created_at, updated_at',
+      }),
       ...monthsNeeded.map((m) => loadPunchesForMonth(m)),
       ...monthsNeeded.map((m) => loadRosterForMonth(m)),
     ]);
 
   const roster =
     staffTypeFilter === 'all' ? rosterAll : rosterAll.filter((m) => m.staffType === staffTypeFilter);
-  const trips = tripsRes.data || [];
   const allPunches = (punchAndRoster.slice(0, monthsNeeded.length) as BiometricPunch[][]).flat();
   const allOverrides = (punchAndRoster.slice(monthsNeeded.length) as RosterOverride[][]).flat();
   const overridesMap = new Map<string, RosterOverride>();

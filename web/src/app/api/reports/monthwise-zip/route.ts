@@ -15,16 +15,26 @@ export async function GET(request: Request) {
     const lastDay = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10), 0).getDate();
     const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
 
-    // 1. Find all distinct users who have trips in this month
-    const { data: userTrips, error: tripsErr } = await supabaseAdmin
-      .from('trip_logs')
-      .select('user_id')
-      .gte('log_date', startDate)
-      .lte('log_date', endDate);
+    // 1. Find all distinct users who have trips in this month (paginated past 1,000-row Supabase cap)
+    const userTrips: Array<{ user_id: string }> = [];
+    let offset = 0;
+    while (offset < 25000) {
+      const { data, error: tripsErr } = await supabaseAdmin
+        .from('trip_logs')
+        .select('user_id')
+        .gte('log_date', startDate)
+        .lte('log_date', endDate)
+        .order('log_date', { ascending: true })
+        .range(offset, offset + 999);
 
-    if (tripsErr) throw tripsErr;
+      if (tripsErr) throw tripsErr;
+      if (!data || data.length === 0) break;
+      userTrips.push(...data);
+      if (data.length < 1000) break;
+      offset += 1000;
+    }
 
-    const uniqueUserIds = Array.from(new Set((userTrips || []).map(t => t.user_id).filter(Boolean)));
+    const uniqueUserIds = Array.from(new Set(userTrips.map(t => t.user_id).filter(Boolean)));
 
     if (uniqueUserIds.length === 0) {
       return NextResponse.json({ error: `No employee trip records found for month ${month}` }, { status: 404 });
