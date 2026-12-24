@@ -1,4 +1,5 @@
 import { supabaseAdmin } from './supabaseAdmin';
+import { normalizeCaptureTimestampToUtc, parseIstTimestampToIso } from './attendanceStore';
 
 const BUCKET = 'fuel-receipts';
 const LIVE_POSITIONS_PATH = 'live/agent_positions.json';
@@ -44,6 +45,19 @@ function toIstDateIso(isoStr?: string | null): string {
   return new Date(ms + 5.5 * 60 * 60 * 1000).toISOString().substring(0, 10);
 }
 
+function normalizeSnapshotTimestamps(snap: LivePositionSnapshot): LivePositionSnapshot {
+  return {
+    ...snap,
+    timestamp: normalizeCaptureTimestampToUtc(snap.timestamp),
+    trail: Array.isArray(snap.trail)
+      ? snap.trail.map((pt) => ({
+          ...pt,
+          timestamp: parseIstTimestampToIso(pt.timestamp) || pt.timestamp,
+        }))
+      : snap.trail,
+  };
+}
+
 async function loadLegacyPositionsMap(): Promise<Record<string, LivePositionSnapshot>> {
   try {
     const { data, error } = await supabaseAdmin.storage.from(BUCKET).download(LIVE_POSITIONS_PATH);
@@ -61,11 +75,11 @@ export async function loadLivePositionForUser(userId: string): Promise<LivePosit
     const { data, error } = await supabaseAdmin.storage.from(BUCKET).download(agentPosPath(userId));
     if (!error && data) {
       const parsed = JSON.parse(await data.text());
-      if (parsed && typeof parsed === 'object') return parsed as LivePositionSnapshot;
+      if (parsed && typeof parsed === 'object') return normalizeSnapshotTimestamps(parsed as LivePositionSnapshot);
     }
   } catch (_) {}
   const legacy = await loadLegacyPositionsMap();
-  return legacy[userId] || null;
+  return legacy[userId] ? normalizeSnapshotTimestamps(legacy[userId]) : null;
 }
 
 /**
@@ -108,7 +122,7 @@ export async function loadLivePositionsMap(options?: {
       );
       for (const d of downloads) {
         if (d.status === 'fulfilled' && d.value?.user_id) {
-          const snap = d.value;
+          const snap = normalizeSnapshotTimestamps(d.value);
           result[snap.user_id] = includeTrails ? snap : { ...snap, trail: undefined };
         }
       }
@@ -118,8 +132,9 @@ export async function loadLivePositionsMap(options?: {
   // Fallback for any agent whose last ping pre-dates sharding
   if (Object.keys(result).length === 0) {
     const legacy = await loadLegacyPositionsMap();
-    for (const [uid, snap] of Object.entries(legacy)) {
-      if (!snap) continue;
+    for (const [uid, rawSnap] of Object.entries(legacy)) {
+      if (!rawSnap) continue;
+      const snap = normalizeSnapshotTimestamps(rawSnap);
       result[uid] = includeTrails ? snap : { ...snap, trail: undefined };
     }
   }
@@ -131,10 +146,14 @@ export async function loadLivePositionsMap(options?: {
  * Writes ONLY this agent's sharded file (`live/agents/{userId}.json`) so 200+ concurrent
  * heartbeats/GPS pings never overwrite one another or hit Storage size bottlenecks.
  */
-export async function upsertLivePosition(snapshot: LivePositionSnapshot): Promise<void> {
-  if (!snapshot.user_id || !snapshot.lat || !snapshot.lng || snapshot.lat === 0 || snapshot.lng === 0) {
+export async function upsertLivePosition(rawSnapshot: LivePositionSnapshot): Promise<void> {
+  if (!rawSnapshot.user_id || !rawSnapshot.lat || !rawSnapshot.lng || rawSnapshot.lat === 0 || rawSnapshot.lng === 0) {
     return;
   }
+  const snapshot: LivePositionSnapshot = {
+    ...rawSnapshot,
+    timestamp: normalizeCaptureTimestampToUtc(rawSnapshot.timestamp),
+  };
   try {
     const prev = await loadLivePositionForUser(snapshot.user_id);
 

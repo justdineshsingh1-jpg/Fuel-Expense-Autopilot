@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { upsertLivePosition } from '@/lib/livePositionStore';
 import { getAllowedUserIdsForViewer } from '@/lib/teamScope';
+import { normalizeCaptureTimestampToUtc } from '@/lib/attendanceStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -135,7 +136,7 @@ export async function POST(request: Request) {
     const eventType = (body.event_type?.toString() || 'heartbeat').toLowerCase();
     const lat = body.lat !== undefined && body.lat !== null ? Number(body.lat) : null;
     const lng = body.lng !== undefined && body.lng !== null ? Number(body.lng) : null;
-    const timestamp = body.timestamp?.toString() || new Date().toISOString();
+    const timestamp = normalizeCaptureTimestampToUtc(body.timestamp?.toString());
 
     if (!userId) {
       return NextResponse.json({ error: 'user_id is required' }, { status: 400 });

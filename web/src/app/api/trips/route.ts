@@ -506,7 +506,7 @@ export async function POST(request: Request) {
           lng: Number(body.start_lng),
           distance_km: 0,
           event_type: 'shift_start',
-          timestamp: body.start_capture_timestamp || new Date().toISOString(),
+          timestamp: startCapIso,
         });
       }
       return NextResponse.json(enrichTripResponse(insertedRow));
@@ -752,10 +752,10 @@ export async function POST(request: Request) {
         return NextResponse.json(enrichTripResponse(data[0]));
       } else {
         updateData.user_id = body.user_id;
-        updateData.log_date = new Date().toISOString().split('T')[0];
+        updateData.log_date = body.log_date || getTodayIstIso();
         updateData.start_reading = body.start_reading || endReading;
         updateData.start_odometer_image_url = body.start_odometer_image_url || body.end_odometer_image_url;
-        updateData.start_capture_timestamp = body.start_capture_timestamp || new Date().toISOString();
+        updateData.start_capture_timestamp = normalizeCaptureTimestampToUtc(body.start_capture_timestamp);
 
         const writeTargets = await getOrderedDbWriteTargets();
         let inserted: any = null;

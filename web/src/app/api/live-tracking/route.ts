@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionForUser, loadLivePositionsMap } from '@/lib/livePositionStore';
 import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
 import { getAllowedUserIdsForViewer, getTeamMemberIdsForLeader } from '@/lib/teamScope';
-import { resolveShiftTimestamp } from '@/lib/attendanceStore';
+import { parseIstTimestampToIso, resolveShiftTimestamp } from '@/lib/attendanceStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -59,8 +59,18 @@ function mergeWaypoints(
   base: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>,
   extra: Array<{ lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }>
 ) {
-  const combined = [...base, ...extra].filter((w) => w && w.lat && w.lng && w.lat !== 0 && w.lng !== 0);
-  combined.sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+  const combined = [...base, ...extra]
+    .filter((w) => w && w.lat && w.lng && w.lat !== 0 && w.lng !== 0)
+    .map((w) => ({
+      ...w,
+      timestamp: w.timestamp ? parseIstTimestampToIso(w.timestamp) || w.timestamp : w.timestamp,
+    }));
+  combined.sort((a, b) => {
+    const tA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+    const tB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+    if (!Number.isNaN(tA) && !Number.isNaN(tB) && tA !== tB) return tA - tB;
+    return String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+  });
   const deduped: typeof combined = [];
   for (const pt of combined) {
     const prev = deduped.length > 0 ? deduped[deduped.length - 1] : null;
