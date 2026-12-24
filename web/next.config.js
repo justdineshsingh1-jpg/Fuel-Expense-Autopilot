@@ -11,6 +11,14 @@ const nextConfig = {
       }
     ],
   },
+  async rewrites() {
+    return [
+      {
+        source: '/iclock/:path*',
+        destination: '/api/iclock/:path*',
+      },
+    ];
+  },
 };
 
 module.exports = nextConfig;

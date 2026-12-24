@@ -100,6 +100,12 @@ export async function POST(request: Request) {
 
     if (punches.length > 0) {
       await recordBiometricPunches(punches);
+    } else if (matchedDev) {
+      const idx = devices.findIndex((d) => d.id === matchedDev.id);
+      if (idx >= 0) {
+        devices[idx] = { ...devices[idx], lastSyncAt: new Date().toISOString() };
+        await saveDevices(devices);
+      }
     }
 
     return new NextResponse(`OK: ${punches.length}`, {
