@@ -463,11 +463,13 @@ export async function GET(request: Request) {
           wps.length >= 2;
         const liveSnapDist = canTrustLiveSnapDistance ? Number(liveSnap?.distance_km ?? 0) : 0;
 
-        const gpsDistKm = Math.max(
-          liveSnapDist,
-          Number(lastTrip?.osrm_calculated_km ?? lastTrip?.osrm_distance_km ?? 0),
-          polylineKm
-        );
+        const gpsDistKm =
+          wps.length >= 2
+            ? polylineKm
+            : Math.max(
+                liveSnapDist,
+                Number(lastTrip?.osrm_calculated_km ?? lastTrip?.osrm_distance_km ?? 0)
+              );
         const claimedKm = Number(
           lastTrip?.distance_km ??
             (startR !== null && endR !== null && endR > startR ? endR - startR : gpsDistKm)

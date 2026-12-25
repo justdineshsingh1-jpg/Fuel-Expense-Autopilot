@@ -534,12 +534,12 @@ export default function AgentLocationDashboardPage() {
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="bg-slate-50 p-2 rounded-lg border border-slate-100">
-                  <span className="text-[11px] text-gray-500 block">Distance Covered</span>
+                  <span className="text-[11px] text-gray-500 block">Distance Covered (GPS)</span>
                   <span className="text-base font-extrabold text-gray-900">
-                    {focusedAgent.distanceKm.toFixed(1)} KM
+                    {(focusedAgent.gpsDistanceKm > 0 ? focusedAgent.gpsDistanceKm : focusedAgent.distanceKm).toFixed(1)} KM
                   </span>
                   <span className="text-[10px] text-blue-600 block">
-                    GPS Track: {focusedAgent.gpsDistanceKm.toFixed(1)} KM
+                    Odometer Claimed: {focusedAgent.distanceKm.toFixed(1)} KM
                   </span>
                 </div>
 
@@ -653,7 +653,9 @@ export default function AgentLocationDashboardPage() {
                       <div className="text-[11px] text-gray-500 truncate mt-0.5">{a.address}</div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="text-xs font-bold text-gray-800">{a.distanceKm.toFixed(1)} KM</div>
+                      <div className="text-xs font-bold text-gray-800">
+                        {(a.gpsDistanceKm > 0 ? a.gpsDistanceKm : a.distanceKm).toFixed(1)} KM
+                      </div>
                       <div className="text-[10px] text-gray-400 flex items-center justify-end gap-1">
                         <Clock className="h-2.5 w-2.5" />
                         {formatAgo(a.minutesSinceSignal)}
