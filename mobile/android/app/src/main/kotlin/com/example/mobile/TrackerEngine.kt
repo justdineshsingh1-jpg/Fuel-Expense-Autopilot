@@ -173,7 +173,7 @@ object TrackerEngine {
 
     fun recordAccelSpike(nowMs: Long, linearMag: Double): Boolean {
         lastSensorEventMs = nowMs
-        if (linearMag > 0.50) {
+        if (linearMag > 0.35) {
             if (nowMs - lastMotionSpikeMs < 2500L) {
                 consecutiveSpikeCount++
             } else {
@@ -181,7 +181,7 @@ object TrackerEngine {
                 motionWindowStartMs = nowMs
             }
             lastMotionSpikeMs = nowMs
-            if (consecutiveSpikeCount >= 4 && (nowMs - motionWindowStartMs) >= 2500L) {
+            if (consecutiveSpikeCount >= 3 && (nowMs - motionWindowStartMs) >= 1800L) {
                 lastConfirmedMotionMs = nowMs
                 return true
             }
@@ -264,7 +264,7 @@ object TrackerEngine {
                 return false
             }
 
-            if (!hasRecentMotion && speed < 1.4f && distFromLast < 120.0) {
+            if (!hasRecentMotion && speed < 0.8f && !(acc <= 20f && distFromLast >= 25.0) && distFromLast < 120.0) {
                 pendingCandidate = null
                 return false
             }
@@ -279,12 +279,23 @@ object TrackerEngine {
             }
 
             val stepThreshold = if (isFastVehicle) {
-                max(20.0, acc * 0.7)
+                max(15.0, acc * 0.6)
             } else {
-                max(if (hasRecentMotion) 12.0 else 25.0, acc * 0.65)
+                max(if (hasRecentMotion) 10.0 else 18.0, acc * 0.55)
             }
 
             if (distFromLast < stepThreshold) {
+                // Preserve valid dead-end sub-bylane turnaround peak instead of dropping the bylane excursion
+                val cand = pendingCandidate
+                if (cand != null) {
+                    val candExcursion = distanceMeters(lastLat, lastLng, cand.lat, cand.lng)
+                    if (candExcursion >= 18.0 && cand.accuracy <= 28f) {
+                        val candMode = if (cand.speed * 3.6f > 18f || candExcursion > 40.0) "transit" else "survey"
+                        appendWaypointLocked(context, cand.lat, cand.lng, cand.accuracy, cand.speed, cand.timeMs, candMode)
+                        pendingCandidate = null
+                        return true
+                    }
+                }
                 pendingCandidate = null
                 return false
             }
@@ -295,9 +306,16 @@ object TrackerEngine {
                 return true
             }
 
-            if (speed >= 2.8f && acc <= 40f && distFromLast >= 25.0) {
+            // Crisp outdoor GPS fixes (walking/slow bike inside sub-bylanes or road travel) commit immediately
+            if (speed >= 2.2f && acc <= 40f && distFromLast >= 18.0) {
                 pendingCandidate = null
                 appendWaypointLocked(context, lat, lng, acc, speed, timeMs, "transit")
+                return true
+            }
+            if (acc <= 20f && distFromLast >= 12.0 && (hasRecentMotion || speed >= 0.9f || distFromLast >= 25.0)) {
+                pendingCandidate = null
+                val directMode = if (speed * 3.6f > 18f || distFromLast > 40.0) "transit" else "survey"
+                appendWaypointLocked(context, lat, lng, acc, speed, timeMs, directMode)
                 return true
             }
 

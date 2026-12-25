@@ -123,9 +123,9 @@ class _RouteMapWidgetState extends State<RouteMapWidget> {
     }
 
     _computeDistance(pts);
-    // Stride-downsample rendered map points only if > 600 points to save GPU/Canvas RAM
-    if (pts.length > 600) {
-      final stride = (pts.length / 600).ceil();
+    // Keep up to 2,000 points directly so tight sub-bylane turns are never clipped on the map
+    if (pts.length > 2000) {
+      final stride = (pts.length / 2000).ceil();
       final sampled = <LatLng>[];
       for (int i = 0; i < pts.length; i += stride) {
         sampled.add(pts[i]);

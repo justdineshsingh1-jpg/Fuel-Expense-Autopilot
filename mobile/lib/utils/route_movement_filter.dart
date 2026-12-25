@@ -110,9 +110,11 @@ class RouteMovementFilter {
     }
 
     // 5. Speed, Accuracy & Wi-Fi Drift Gate (Protects against 1-7 hour table & closed-building drift):
-    // When motion sensor hasn't detected sustained walking/vibration, Wi-Fi/cell multipath jumps
-    // inside buildings report speed ~0 m/s. Reject jumps < 120m lacking real Doppler speed or motion.
-    if (!motion.hasRecentMotion && sample.speedMps < 1.4 && distFromLast < 120.0) {
+    // Allow slow-scooter sub-bylane creeps with crisp GPS (<= 20m accuracy, >= 0.8 m/s or >= 25m) while still blocking indoor Wi-Fi drift.
+    if (!motion.hasRecentMotion &&
+        sample.speedMps < 0.8 &&
+        !(sample.accuracy <= 20.0 && distFromLast >= 25.0) &&
+        distFromLast < 120.0) {
       _pendingCandidate = null;
       return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
     }
@@ -120,33 +122,54 @@ class RouteMovementFilter {
     final bool isFastVehicle = sample.speedMps >= 2.2;
     final bool isMacroMove = distFromLast >= 80.0;
     if (!isFastVehicle) {
-      // Allow <= 65m accuracy for macro road displacement (>= 80m, still confirmed by 2 fixes),
-      // while keeping strict <= 30m cap on short walking / indoor steps (< 80m).
       final double maxAllowedAcc = isMacroMove ? 65.0 : 30.0;
       if (sample.accuracy > maxAllowedAcc) {
         return (decision: MovementDecision.rejectedPoorAccuracy, addedWaypoints: const [], addedKm: 0.0);
       }
     }
 
-    // Minimum distance step scales with GPS accuracy so indoor error circles don't accumulate drift,
-    // while crisp outdoor fixes (accuracy <= 18m) detect 12m+ walking movement promptly!
+    // Minimum step scales with accuracy while crisp outdoor fixes capture 10m+ sub-bylane turns
     final double stepThreshold = isFastVehicle
-        ? math.max(20.0, sample.accuracy * 0.7)
-        : math.max(motion.hasRecentMotion ? 12.0 : 25.0, sample.accuracy * 0.65);
+        ? math.max(15.0, sample.accuracy * 0.6)
+        : math.max(motion.hasRecentMotion ? 10.0 : 18.0, sample.accuracy * 0.55);
 
     // If within stationary noise circle of last confirmed point:
     if (distFromLast < stepThreshold) {
-      // Snap-back glitch: pending candidate bounced back to last confirmed spot!
+      // Preserve valid dead-end sub-bylane turnaround peak instead of dropping the bylane excursion
+      final cand = _pendingCandidate;
+      if (cand != null) {
+        final candExcursion = distanceMeters(lastLat, lastLng, cand.lat, cand.lng);
+        if (candExcursion >= 18.0 && cand.accuracy <= 28.0) {
+          final String candMode = (cand.speedMps * 3.6 > 18 || candExcursion > 40.0) ? 'transit' : 'survey';
+          _pendingCandidate = null;
+          return (
+            decision: MovementDecision.committed,
+            addedWaypoints: [_toMap(cand, candMode)],
+            addedKm: candExcursion / 1000.0,
+          );
+        }
+      }
       _pendingCandidate = null;
       return (decision: MovementDecision.rejectedStationary, addedWaypoints: const [], addedKm: 0.0);
     }
 
-    // 6. Highway Fast-Path (Crisp outdoor vehicle movement >= 2.8 m/s):
-    if (sample.speedMps >= 2.8 && sample.accuracy <= 40.0 && distFromLast >= 25.0) {
+    // 6. Highway / Crisp Sub-Bylane Direct Commit:
+    if (sample.speedMps >= 2.2 && sample.accuracy <= 40.0 && distFromLast >= 18.0) {
       _pendingCandidate = null;
       return (
         decision: MovementDecision.committed,
         addedWaypoints: [_toMap(sample, 'transit')],
+        addedKm: distFromLast / 1000.0,
+      );
+    }
+    if (sample.accuracy <= 20.0 &&
+        distFromLast >= 12.0 &&
+        (motion.hasRecentMotion || sample.speedMps >= 0.9 || distFromLast >= 25.0)) {
+      _pendingCandidate = null;
+      final String directMode = (sample.speedMps * 3.6 > 18 || distFromLast > 40.0) ? 'transit' : 'survey';
+      return (
+        decision: MovementDecision.committed,
+        addedWaypoints: [_toMap(sample, directMode)],
         addedKm: distFromLast / 1000.0,
       );
     }

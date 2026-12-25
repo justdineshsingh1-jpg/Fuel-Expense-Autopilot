@@ -738,12 +738,13 @@ class PersistentLocationService : Service(), SensorEventListener {
                     .build()
             }
         } else {
-            // GNSS chip batches road points in silicon (45s background, 12s foreground) -> exact polyline with far fewer CPU wakeups
-            val minDistMeters = if (highSpeed) 22f else 12f
-            val intervalMs = if (highSpeed) 10_000L else 8_000L
-            val maxDelayMs = if (fg) 12_000L else 45_000L
+            // Crisp turn-accurate tracking (~12s background batch, ~6s foreground) preserves narrow sub-bylanes
+            // while zero-drain sleep still handles 1-7h stationary office stops.
+            val minDistMeters = if (highSpeed) 15f else 8f
+            val intervalMs = if (highSpeed) 8_000L else 5_000L
+            val maxDelayMs = if (fg) 6_000L else 12_000L
             LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-                .setMinUpdateIntervalMillis(6_000L)
+                .setMinUpdateIntervalMillis(4_000L)
                 .setMinUpdateDistanceMeters(minDistMeters)
                 .setMaxUpdateDelayMillis(maxDelayMs)
                 .setWaitForAccurateLocation(false)

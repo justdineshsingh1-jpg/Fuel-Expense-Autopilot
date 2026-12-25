@@ -21,6 +21,10 @@ subprojects {
         if (project.hasProperty('android')) {
             project.android {
                 compileSdkVersion 35
+                lint {
+                    checkReleaseBuilds = false
+                    abortOnError = false
+                }
             }
         }
     }

@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Mid-shift GPS Lock & Admin Tamper Alerts, UTC timestamp accuracy for smooth polylines across all phones, plus ultra-low battery GNSS batching.',
+        releaseNotes: 'Sub-bylane & U-turn turn-by-turn GPS capture fix, accurate sequential distance calculation, plus Mid-Shift GPS Lock & UTC fixes.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

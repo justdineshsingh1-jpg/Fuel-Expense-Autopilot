@@ -593,17 +593,47 @@ export async function POST(request: Request) {
       let transitKm = 0;
       let surveyKm = 0;
 
-      // GPS WAYPOINTS & ROUTE VALIDATION
+      // GPS WAYPOINTS & ROUTE VALIDATION (Sequential walk: never double-counts or jumps across morning/afternoon clusters)
       const cleanEndWaypoints = Array.isArray(body.waypoints) ? normalizeAndSortWaypoints(body.waypoints) : [];
       if (cleanEndWaypoints.length >= 2) {
-        const transitPoints = cleanEndWaypoints.filter((w: any) => w.mode === 'transit' || !w.mode);
-        const surveyPoints = cleanEndWaypoints.filter((w: any) => w.mode === 'survey');
+        const R = 6371;
+        const segKm = (p1: any, p2: any) => {
+          const dLat = ((Number(p2.lat) - Number(p1.lat)) * Math.PI) / 180;
+          const dLon = ((Number(p2.lng) - Number(p1.lng)) * Math.PI) / 180;
+          const a =
+            Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos((Number(p1.lat) * Math.PI) / 180) *
+              Math.cos((Number(p2.lat) * Math.PI) / 180) *
+              Math.sin(dLon / 2) *
+              Math.sin(dLon / 2);
+          return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        };
 
-        // A. TRANSIT LEG -> OSRM Mapping with Haversine Fallback
-        if (transitPoints.length >= 2) {
-          const sparseTransit = transitPoints.filter((_: any, i: number) => i % Math.ceil(transitPoints.length / 150) === 0);
+        let rawTransitKm = 0;
+        let rawSurveyKm = 0;
+        const transitPoints = cleanEndWaypoints.filter((w: any) => w.mode === 'transit' || !w.mode);
+
+        for (let i = 1; i < cleanEndWaypoints.length; i++) {
+          const p1 = cleanEndWaypoints[i - 1];
+          const p2 = cleanEndWaypoints[i];
+          const d = segKm(p1, p2);
+          if (p1.mode === 'survey' || p2.mode === 'survey') {
+            rawSurveyKm += d;
+          } else {
+            rawTransitKm += d;
+          }
+        }
+        surveyKm = Number(rawSurveyKm.toFixed(2));
+        transitKm = Number(rawTransitKm.toFixed(2));
+
+        // Optional OSRM check only when sequential GPS points are sparse (> 250m avg spacing), capped against road detours
+        const totalSeqKm = rawTransitKm + rawSurveyKm;
+        const avgSpacingKm = cleanEndWaypoints.length > 1 ? rawTransitKm / Math.max(1, transitPoints.length - 1) : 0;
+        if (transitPoints.length >= 2 && avgSpacingKm > 0.25) {
+          const sparseTransit = transitPoints.filter(
+            (_: any, i: number) => i % Math.max(1, Math.ceil(transitPoints.length / 100)) === 0
+          );
           const coordsString = sparseTransit.map((pt: any) => `${pt.lng},${pt.lat}`).join(';');
-          
           try {
             const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordsString}?overview=false`;
             const controller = new AbortController();
@@ -612,54 +642,17 @@ export async function POST(request: Request) {
             clearTimeout(timeoutId);
             const osrmData = await osrmRes.json();
             if (osrmData.code === 'Ok' && osrmData.routes?.length > 0) {
-              transitKm = Number((osrmData.routes[0].distance / 1000).toFixed(2));
+              const osrmTransit = Number((osrmData.routes[0].distance / 1000).toFixed(2));
+              if (osrmTransit > rawTransitKm && osrmTransit <= rawTransitKm * 1.25) {
+                transitKm = osrmTransit;
+              }
             }
           } catch (e) {
-            console.warn("OSRM Transit Error, using Haversine fallback:", e);
-          }
-
-          // If OSRM timed out, failed, or was blocked, calculate Haversine with 1.15 road curvature factor
-          if (transitKm === 0 && transitPoints.length >= 2) {
-            const R = 6371;
-            let rawTransit = 0;
-            for (let i = 1; i < transitPoints.length; i++) {
-              const p1 = transitPoints[i - 1];
-              const p2 = transitPoints[i];
-              const dLat = ((p2.lat - p1.lat) * Math.PI) / 180;
-              const dLon = ((p2.lng - p1.lng) * Math.PI) / 180;
-              const a =
-                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                Math.cos((p1.lat * Math.PI) / 180) *
-                  Math.cos((p2.lat * Math.PI) / 180) *
-                  Math.sin(dLon / 2) *
-                  Math.sin(dLon / 2);
-              const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-              rawTransit += R * c;
-            }
-            transitKm = Number((rawTransit * 1.15).toFixed(2));
+            console.warn('OSRM Transit Error, keeping sequential GPS distance:', e);
           }
         }
 
-        // B. SURVEY CLUSTER -> Haversine Accumulation
-        if (surveyPoints.length >= 2) {
-          const R = 6371; // km
-          let rawDistance = 0;
-          for (let i = 1; i < surveyPoints.length; i++) {
-            const p1 = surveyPoints[i-1];
-            const p2 = surveyPoints[i];
-            const dLat = (p2.lat - p1.lat) * Math.PI / 180;
-            const dLon = (p2.lng - p1.lng) * Math.PI / 180;
-            const a = 
-              Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(p1.lat * Math.PI / 180) * Math.cos(p2.lat * Math.PI / 180) * 
-              Math.sin(dLon/2) * Math.sin(dLon/2);
-            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-            rawDistance += R * c;
-          }
-          surveyKm = Number(rawDistance.toFixed(2));
-        }
-
-        osrmDistanceKm = Number((transitKm + surveyKm).toFixed(2));
+        osrmDistanceKm = Number(Math.max(totalSeqKm, transitKm + surveyKm).toFixed(2));
 
         if (osrmDistanceKm > 0 && claimedDistance > 0) {
           variancePercent = Number(
