@@ -221,6 +221,7 @@ function RoutePlaybackLayer({
         color: '#2563eb',
         weight: 5,
         opacity: 0.95,
+        interactive: false,
       }).addTo(map);
     }
 
@@ -432,7 +433,47 @@ export default function LiveTrackingMap({
 
         {selectedPolyline.length >= 2 && (
           <>
-            <Polyline positions={selectedPolyline} color="#0ea5e9" weight={4.5} opacity={0.88} />
+            <Polyline positions={selectedPolyline} color="#0ea5e9" weight={5} opacity={0.9}>
+              <Tooltip sticky direction="top">
+                <div className="text-xs font-semibold">
+                  {selectedAgent?.employeeName}: GPS Track {(selectedAgent?.gpsDistanceKm ?? 0).toFixed(1)} KM
+                  {selectedAgent && selectedAgent.distanceKm !== selectedAgent.gpsDistanceKm
+                    ? ` (Odometer: ${selectedAgent.distanceKm.toFixed(1)} KM)`
+                    : ''}
+                </div>
+              </Tooltip>
+              <Popup>
+                <div className="space-y-1 text-xs min-w-[215px]">
+                  <div className="font-bold text-slate-900 text-sm">
+                    {selectedAgent?.employeeName || 'Agent Route'}
+                  </div>
+                  <div className="flex justify-between text-slate-700 pt-1">
+                    <span>Total GPS Distance Covered:</span>
+                    <span className="font-extrabold text-blue-700">
+                      {(selectedAgent?.gpsDistanceKm ?? 0).toFixed(1)} KM
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-700">
+                    <span>Odometer Claimed:</span>
+                    <span className="font-bold text-slate-900">
+                      {(selectedAgent?.distanceKm ?? 0).toFixed(1)} KM
+                    </span>
+                  </div>
+                  {selectedAgent?.startReading !== null && selectedAgent?.startReading !== undefined && (
+                    <div className="flex justify-between text-slate-500 text-[11px]">
+                      <span>Odometer Reading:</span>
+                      <span>
+                        {selectedAgent.startReading} → {selectedAgent.endReading ?? 'Active'}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-500 text-[11px] pt-0.5 border-t border-slate-100">
+                    <span>GPS Points:</span>
+                    <span>{selectedRoutePoints.length} pts</span>
+                  </div>
+                </div>
+              </Popup>
+            </Polyline>
             <Marker position={selectedPolyline[0]} icon={startCircleIcon} zIndexOffset={700}>
               <Tooltip direction="top">
                 Start Point ({formatPlaybackClock(selectedRoutePoints[0]?.timestamp)})
@@ -507,7 +548,11 @@ export default function LiveTrackingMap({
                   <div className="text-slate-500">Code: {agent.employeeCode}</div>
                   <div className="text-slate-800 font-semibold pt-1">{agent.address}</div>
                   <div className="flex justify-between text-slate-600 pt-1">
-                    <span>Distance Covered:</span>
+                    <span>GPS Track Distance:</span>
+                    <span className="font-bold text-blue-700">{agent.gpsDistanceKm.toFixed(1)} KM</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Odometer Claimed:</span>
                     <span className="font-bold">{agent.distanceKm.toFixed(1)} KM</span>
                   </div>
                   <div className="flex justify-between text-slate-600">
