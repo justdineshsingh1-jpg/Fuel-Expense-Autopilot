@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { loadLivePositionForUser, loadLivePositionsMap } from '@/lib/livePositionStore';
-import { haversineKm, reverseGeocodeArea, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
+import { haversineKm, reverseGeocodeArea, snapLargeGapsToRoads, summarizeWaypointsLocations } from '@/lib/routeLocationResolver';
 import { getAllowedUserIdsForViewer, getTeamMemberIdsForLeader } from '@/lib/teamScope';
 import { parseIstTimestampToIso, resolveShiftTimestamp } from '@/lib/attendanceStore';
 
@@ -363,6 +363,10 @@ export async function GET(request: Request) {
               },
             ]);
           }
+        }
+
+        if (u.id === effectiveFocusId && wps.length >= 2) {
+          wps = await snapLargeGapsToRoads(wps);
         }
 
         const latestWp = wps.length > 0 ? wps[wps.length - 1] : null;

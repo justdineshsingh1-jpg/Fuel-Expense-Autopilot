@@ -415,3 +415,114 @@ export async function resolveMissingTripLocations(
 
   return resolved;
 }
+
+const globalGapStore = globalThis as unknown as {
+  __osrmGapCache?: Map<string, Array<{ lat: number; lng: number }>>;
+};
+if (!globalGapStore.__osrmGapCache) {
+  globalGapStore.__osrmGapCache = new Map();
+}
+
+async function fetchOsrmRoadSegment(
+  p1: { lat: number; lng: number },
+  p2: { lat: number; lng: number },
+  straightKm: number
+): Promise<Array<{ lat: number; lng: number }> | null> {
+  const cache = globalGapStore.__osrmGapCache!;
+  const key = `${p1.lat.toFixed(4)},${p1.lng.toFixed(4)}->${p2.lat.toFixed(4)},${p2.lng.toFixed(4)}`;
+  if (cache.has(key)) {
+    return cache.get(key) || null;
+  }
+
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${p1.lng},${p1.lat};${p2.lng},${p2.lat}?overview=full&geometries=geojson`;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 2800);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(tid);
+    if (!res.ok) return null;
+
+    const json = await res.json();
+    const route = json?.routes?.[0];
+    const coords: number[][] = route?.geometry?.coordinates || [];
+    const routeKm = Number(route?.distance || 0) / 1000;
+
+    if (coords.length < 2 || routeKm > Math.max(straightKm * 3.5, straightKm + 1.5)) {
+      return null;
+    }
+
+    const pts = coords.map(([lng, lat]) => ({ lat: Number(lat), lng: Number(lng) }));
+    if (cache.size > 800) cache.clear();
+    cache.set(key, pts);
+    return pts;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Snaps straight-line gaps (> 140 m) onto driving roads using OSRM geometry
+ * so stationary wakeup delays or GPS dead spots never draw diagonal lines across buildings.
+ */
+export async function snapLargeGapsToRoads<
+  T extends { lat: number; lng: number; timestamp?: string; mode?: string; address?: string; speed?: number; accuracy?: number }
+>(waypoints: T[]): Promise<T[]> {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) return waypoints;
+
+  const gaps: Array<{ idx: number; straightKm: number }> = [];
+  for (let i = 1; i < waypoints.length; i++) {
+    const p1 = waypoints[i - 1];
+    const p2 = waypoints[i];
+    const km = haversineKm(p1.lat, p1.lng, p2.lat, p2.lng);
+    if (km > 0.14 && km <= 25.0) {
+      gaps.push({ idx: i, straightKm: km });
+    }
+  }
+  if (gaps.length === 0) return waypoints;
+
+  // Resolve up to 8 largest gaps in parallel (cached in memory across 15s live polls)
+  const targetGaps = [...gaps].sort((a, b) => b.straightKm - a.straightKm).slice(0, 8);
+  const gapPolys = new Map<number, Array<{ lat: number; lng: number }>>();
+
+  await Promise.allSettled(
+    targetGaps.map(async ({ idx, straightKm }) => {
+      const roadPts = await fetchOsrmRoadSegment(waypoints[idx - 1], waypoints[idx], straightKm);
+      if (roadPts && roadPts.length >= 2) {
+        gapPolys.set(idx, roadPts);
+      }
+    })
+  );
+
+  if (gapPolys.size === 0) return waypoints;
+
+  const snapped: T[] = [waypoints[0]];
+  for (let i = 1; i < waypoints.length; i++) {
+    const roadPts = gapPolys.get(i);
+    const p1 = waypoints[i - 1];
+    const p2 = waypoints[i];
+
+    if (roadPts && roadPts.length >= 2) {
+      const t1 = p1.timestamp ? new Date(p1.timestamp).getTime() : 0;
+      const t2 = p2.timestamp ? new Date(p2.timestamp).getTime() : 0;
+      const validTimes = Number.isFinite(t1) && Number.isFinite(t2) && t2 > t1;
+
+      const inner = roadPts.filter(
+        (pt) => haversineKm(pt.lat, pt.lng, p1.lat, p1.lng) > 0.01 && haversineKm(pt.lat, pt.lng, p2.lat, p2.lng) > 0.01
+      );
+      inner.forEach((pt, k) => {
+        const frac = (k + 1) / (inner.length + 1);
+        const interpTs = validTimes ? new Date(Math.round(t1 + (t2 - t1) * frac)).toISOString() : p2.timestamp;
+        snapped.push({
+          ...p1,
+          lat: pt.lat,
+          lng: pt.lng,
+          mode: 'transit',
+          address: undefined,
+          timestamp: interpTs,
+        });
+      });
+    }
+    snapped.push(p2);
+  }
+  return snapped;
+}
