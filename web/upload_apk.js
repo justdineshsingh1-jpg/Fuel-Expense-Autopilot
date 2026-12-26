@@ -43,7 +43,7 @@ async function upload() {
         version: version,
         buildNumber: buildNumber,
         downloadUrl: 'https://isjsbwjxvpmmgwvvksit.supabase.co/storage/v1/object/public/apks/FuelExpenseAutopilot.apk',
-        releaseNotes: 'Sub-bylane & U-turn turn-by-turn GPS capture fix, accurate sequential distance calculation, plus Mid-Shift GPS Lock & UTC fixes.',
+        releaseNotes: 'Instant stationary-departure GPS wakeups (~40m), automatic OSRM road-snapping for GPS gaps, plus sub-bylane capture & mid-shift GPS lock.',
         forceUpdate: false,
         updatedAt: new Date().toISOString()
     };

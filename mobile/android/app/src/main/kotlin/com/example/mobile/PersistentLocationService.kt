@@ -668,8 +668,13 @@ class PersistentLocationService : Service(), SensorEventListener {
                 var anyAdded = false
                 for (loc in result.locations) {
                     val speed = if (loc.hasSpeed()) loc.speed else 0f
-                    if (isStationaryLowPowerGps && speed >= 1.8f && loc.accuracy <= 60f) {
-                        wakeFromStationarySleep(requestImmediateFix = false)
+                    if (isStationaryLowPowerGps) {
+                        val lastCoord = TrackerEngine.getLastConfirmedCoord(applicationContext)
+                        val movedFar = lastCoord != null &&
+                            TrackerEngine.distanceMeters(lastCoord.first, lastCoord.second, loc.latitude, loc.longitude) >= 40.0
+                        if ((speed >= 1.5f && loc.accuracy <= 60f) || (movedFar && loc.accuracy <= 65f)) {
+                            wakeFromStationarySleep(requestImmediateFix = true)
+                        }
                     }
                     val added = TrackerEngine.onNewLocation(applicationContext, loc)
                     if (added) {
@@ -723,20 +728,14 @@ class PersistentLocationService : Service(), SensorEventListener {
         appliedHighSpeedState = highSpeed
 
         val request = if (lowPower) {
-            if (sigMotionArmed) {
-                // Zero-GPS active drain while hardware Significant Motion + Exit Geofence watch for departure
-                LocationRequest.Builder(Priority.PRIORITY_PASSIVE, 180_000L)
-                    .setMinUpdateIntervalMillis(120_000L)
-                    .setMinUpdateDistanceMeters(35f)
-                    .build()
-            } else {
-                LocationRequest.Builder(Priority.PRIORITY_LOW_POWER, 120_000L)
-                    .setMinUpdateIntervalMillis(60_000L)
-                    .setMinUpdateDistanceMeters(40f)
-                    .setMaxUpdateDelayMillis(180_000L)
-                    .setWaitForAccurateLocation(false)
-                    .build()
-            }
+            // Balanced low-power (~45s / 25m cell+WiFi) wakes HIGH_ACCURACY within ~40m of departure
+            // even on phones whose hardware geofence or Significant Motion triggers late.
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 45_000L)
+                .setMinUpdateIntervalMillis(30_000L)
+                .setMinUpdateDistanceMeters(25f)
+                .setMaxUpdateDelayMillis(90_000L)
+                .setWaitForAccurateLocation(false)
+                .build()
         } else {
             // Crisp turn-accurate tracking (~12s background batch, ~6s foreground) preserves narrow sub-bylanes
             // while zero-drain sleep still handles 1-7h stationary office stops.
