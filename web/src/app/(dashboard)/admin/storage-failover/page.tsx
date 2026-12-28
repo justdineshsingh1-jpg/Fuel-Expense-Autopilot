@@ -35,7 +35,7 @@ interface NodeStat {
 }
 
 const SETUP_SQL_TEMPLATE = `-- Run this SQL once in Supabase SQL Editor on Database #2 or #3
--- (Also create a public storage bucket named "fuel-receipts")
+-- Creates tables, indexes, and the public "fuel-receipts" storage bucket in one step
 
 create extension if not exists "pgcrypto";
 
@@ -91,7 +91,14 @@ create table if not exists public.trip_logs (
   submitted_at timestamptz,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
-);`;
+);
+
+create index if not exists idx_trip_logs_log_date on public.trip_logs(log_date);
+create index if not exists idx_trip_logs_user_id on public.trip_logs(user_id);
+
+insert into storage.buckets (id, name, public)
+values ('fuel-receipts', 'fuel-receipts', true)
+on conflict (id) do update set public = true;`;
 
 export default function StorageFailoverPage() {
   const { user } = useAuthStore();

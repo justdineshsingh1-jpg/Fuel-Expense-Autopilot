@@ -16,6 +16,49 @@ function maskKey(key: string): string {
   return `${key.substring(0, 6)}••••••${key.substring(key.length - 4)}`;
 }
 
+async function ensureBucketAndSyncUsers(
+  nodeName: string,
+  url: string,
+  serviceKey: string,
+  bucket: string,
+  syncUsersFlag: boolean
+): Promise<{ bucketReady: boolean; usersSynced: number; note?: string }> {
+  const client = buildNodeClient(url, serviceKey);
+  if (!client) return { bucketReady: false, usersSynced: 0, note: `${nodeName}: missing URL or key` };
+
+  let bucketReady = false;
+  try {
+    const { data: existing } = await client.storage.getBucket(bucket);
+    if (existing) {
+      bucketReady = true;
+    } else {
+      const { error: createErr } = await client.storage.createBucket(bucket, { public: true });
+      bucketReady = !createErr;
+    }
+  } catch (_) {}
+
+  let usersSynced = 0;
+  let note: string | undefined;
+  if (syncUsersFlag) {
+    try {
+      const { data: primaryUsers, error: uErr } = await supabaseAdmin.from('users').select('*');
+      if (uErr) throw uErr;
+      if (primaryUsers && primaryUsers.length > 0) {
+        const { error: upsertErr } = await client.from('users').upsert(primaryUsers, { onConflict: 'id' });
+        if (upsertErr) {
+          note = `${nodeName}: run the Setup SQL in Supabase SQL Editor first (${upsertErr.message})`;
+        } else {
+          usersSynced = primaryUsers.length;
+        }
+      }
+    } catch (e: any) {
+      note = `${nodeName}: ${e.message || 'user sync failed'}`;
+    }
+  }
+
+  return { bucketReady, usersSynced, note };
+}
+
 export async function GET() {
   try {
     const settings = await getFailoverSettings(true);
@@ -163,7 +206,47 @@ export async function POST(request: Request) {
     };
 
     await saveFailoverSettings(updated);
-    return NextResponse.json({ ok: true, message: 'Multi-Database & Storage Failover settings saved.' });
+
+    const provisionNotes: string[] = [];
+    if (updated.secondary.enabled && updated.secondary.url && updated.secondary.serviceKey) {
+      const res2 = await ensureBucketAndSyncUsers(
+        'Node #2',
+        updated.secondary.url,
+        updated.secondary.serviceKey,
+        updated.secondary.storageBucket || 'fuel-receipts',
+        updated.secondary.dbWriteEnabled
+      );
+      if (res2.note) {
+        provisionNotes.push(res2.note);
+      } else {
+        provisionNotes.push(
+          `Node #2 ready (bucket: ${res2.bucketReady ? 'OK' : 'check'}, users synced: ${res2.usersSynced})`
+        );
+      }
+    }
+    if (updated.tertiary.enabled && updated.tertiary.url && updated.tertiary.serviceKey) {
+      const res3 = await ensureBucketAndSyncUsers(
+        'Node #3',
+        updated.tertiary.url,
+        updated.tertiary.serviceKey,
+        updated.tertiary.storageBucket || 'fuel-receipts',
+        updated.tertiary.dbWriteEnabled
+      );
+      if (res3.note) {
+        provisionNotes.push(res3.note);
+      } else {
+        provisionNotes.push(
+          `Node #3 ready (bucket: ${res3.bucketReady ? 'OK' : 'check'}, users synced: ${res3.usersSynced})`
+        );
+      }
+    }
+
+    const message =
+      provisionNotes.length > 0
+        ? `Settings saved! ${provisionNotes.join(' | ')}`
+        : 'Multi-Database & Storage Failover settings saved.';
+
+    return NextResponse.json({ ok: true, message });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failover configuration error' }, { status: 500 });
   }
