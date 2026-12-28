@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Menu, Bell, LogOut, WifiOff, PowerOff, Wifi, CheckCheck, FileSpreadsheet, MapPin } from 'lucide-react';
+import { Menu, Bell, LogOut, WifiOff, PowerOff, Wifi, CheckCheck, FileSpreadsheet, MapPin, HelpCircle } from 'lucide-react';
 import { useAuthStore, useUIStore } from '@/lib/store';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
@@ -157,6 +157,13 @@ export function TopBar() {
                   <span className="md:hidden">Excel</span>
                 </Link>
               )}
+              <Link
+                href="/help"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors"
+              >
+                <HelpCircle className="h-4 w-4 text-indigo-600" />
+                <span className="hidden md:inline">Help</span>
+              </Link>
             </>
           )}
           <div className="relative" ref={dropdownRef}>

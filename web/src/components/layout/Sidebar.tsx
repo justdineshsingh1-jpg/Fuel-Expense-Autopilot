@@ -21,7 +21,8 @@ import {
   Fuel,
   Database,
   MapPin,
-  CalendarCheck2
+  CalendarCheck2,
+  HelpCircle
 } from 'lucide-react';
 
 export function Sidebar() {
@@ -108,6 +109,10 @@ export function Sidebar() {
     }
 
     menuItems.push({ name: 'Settings', href: '/profile', icon: Settings });
+  }
+
+  if (user.role !== 'field_agent') {
+    menuItems.push({ name: 'Help & User Manual', href: '/help', icon: HelpCircle });
   }
 
   return (

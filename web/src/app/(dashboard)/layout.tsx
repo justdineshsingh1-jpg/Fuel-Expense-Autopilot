@@ -14,6 +14,7 @@ const TEAM_LEADER_ALLOWED_PATHS = [
   '/executive-summary',
   '/dashboard',
   '/flags',
+  '/help',
 ];
 
 function isTeamLeaderAllowed(pathname: string): boolean {
