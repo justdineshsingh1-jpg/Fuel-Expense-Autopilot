@@ -531,11 +531,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const denied = checkAttendanceRole(request);
-  if (denied) return denied;
-
   try {
     const body = await request.json();
+    const denied = checkAttendanceRole(request, body?.viewerRole);
+    if (denied) return denied;
 
     if (body.action === 'run_now') {
       const result = await evaluateAndMaybeBackup(true, 'manual_test');
