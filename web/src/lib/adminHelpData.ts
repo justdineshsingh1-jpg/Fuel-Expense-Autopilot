@@ -46,6 +46,13 @@ export const MANUAL_VERSION = '2026.12.28';
 export const MANUAL_CHANGELOG: ManualChangelogEntry[] = [
   {
     date: '28 Dec 2026',
+    title: 'Weekly Off (WO) Clarity & Instant Attendance Policy Sync',
+    summary:
+      'Fixed Monthly Calendar showing Weekly Off on Sundays only (WO) and Working Days as Present/Absent, plus added clear "WO • Off" vs "Work" labels and safeguards in Attendance Corrections & Policy.',
+    sectionHref: '/attendance/corrections',
+  },
+  {
+    date: '28 Dec 2026',
     title: 'Auto-Backup Watchdog (80% Alert) & Database #2 Active',
     summary:
       'Connected Secondary Database #2 (Fuelapp DB2) to double capacity to 2,000 MB. Added automatic 80% capacity alerts, cloud backup snapshots, 100-user/day days-remaining forecast, and portable .zip backup/offline viewer/restore.',

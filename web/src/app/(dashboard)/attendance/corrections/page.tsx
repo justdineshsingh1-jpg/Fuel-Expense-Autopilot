@@ -81,6 +81,13 @@ export default function CorrectionsAndPolicyPage() {
 
   const savePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
+    const offList: number[] = Array.isArray(policy.weeklyOffDays) ? policy.weeklyOffDays : [0];
+    if (offList.length >= 4) {
+      const ok = window.confirm(
+        `Warning: You selected ${offList.length} days per week as Weekly Off (WO), leaving only ${7 - offList.length} working day(s). Usually only Sunday is Weekly Off.\n\nAre you sure you want to save ${offList.length} Weekly Off days?`
+      );
+      if (!ok) return;
+    }
     const res = await fetch('/api/attendance/policies', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -255,23 +262,44 @@ export default function CorrectionsAndPolicyPage() {
             </div>
           </div>
           <div>
-            <label className="block font-semibold text-slate-600 mb-1">Weekly Off Days</label>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Weekly Off Days{' '}
+              <span className="font-normal text-slate-500">
+                (Click ONLY non-working days — e.g. Sun; unselected days stay Working)
+              </span>
+            </label>
             <div className="flex flex-wrap gap-1.5">
               {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((dName, i) => {
-                const active = (policy.weeklyOffDays || []).includes(i);
+                const isWeeklyOff = (policy.weeklyOffDays || []).includes(i);
                 return (
                   <button
                     key={dName}
                     type="button"
                     onClick={() => toggleWeeklyOff(i)}
-                    className={`px-2.5 py-1 rounded-lg font-bold border ${
-                      active ? 'bg-blue-600 text-white border-blue-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                    className={`px-2.5 py-1.5 rounded-lg font-bold border text-[11px] transition-colors ${
+                      isWeeklyOff
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                     }`}
                   >
-                    {dName}
+                    {dName} ({isWeeklyOff ? 'WO • Off' : 'Work'})
                   </button>
                 );
               })}
+            </div>
+            <div className="text-[11px] text-slate-600 mt-1.5 font-medium">
+              Selected Weekly Off (WO):{' '}
+              <strong className="text-rose-700">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+                  .filter((_, i) => (policy.weeklyOffDays || []).includes(i))
+                  .join(', ') || 'None'}
+              </strong>{' '}
+              • Working Days:{' '}
+              <strong className="text-emerald-700">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+                  .filter((_, i) => !(policy.weeklyOffDays || []).includes(i))
+                  .join(', ') || 'None'}
+              </strong>
             </div>
           </div>
           <Button type="submit" size="sm">

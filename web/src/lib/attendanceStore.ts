@@ -370,6 +370,13 @@ function istDateDayOfWeek(dateIso: string): number {
 
 async function readJson<T>(path: string, fallback: T): Promise<T> {
   try {
+    const { data: signed } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(path, 30);
+    if (signed?.signedUrl) {
+      const res = await fetch(`${signed.signedUrl}&_t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        return JSON.parse(await res.text()) as T;
+      }
+    }
     const { data, error } = await supabaseAdmin.storage.from(BUCKET).download(path);
     if (!error && data) {
       return JSON.parse(await data.text()) as T;
