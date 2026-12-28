@@ -19,6 +19,7 @@ import {
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
+import { BackupRestoreSection } from '@/components/admin/BackupRestoreSection';
 
 interface NodeStat {
   id: 'primary' | 'secondary' | 'tertiary';
@@ -319,6 +320,9 @@ export default function StorageFailoverPage() {
           </Card>
         ))}
       </div>
+
+      {/* Portable Archive Backup, Offline Viewer & Safe Purge */}
+      <BackupRestoreSection viewerRole={user?.role || ''} onMutated={loadData} />
 
       {/* Routing Rules & Node #2 / #3 Config Form */}
       <form onSubmit={handleSave} className="space-y-6">
