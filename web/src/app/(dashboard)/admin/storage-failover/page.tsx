@@ -96,6 +96,11 @@ create table if not exists public.trip_logs (
 create index if not exists idx_trip_logs_log_date on public.trip_logs(log_date);
 create index if not exists idx_trip_logs_user_id on public.trip_logs(user_id);
 
+grant usage on schema public to anon, authenticated, service_role;
+grant all on table public.users to service_role, postgres;
+grant all on table public.trip_logs to service_role, postgres;
+grant all on all sequences in schema public to service_role, postgres;
+
 insert into storage.buckets (id, name, public)
 values ('fuel-receipts', 'fuel-receipts', true)
 on conflict (id) do update set public = true;`;

@@ -84,12 +84,30 @@ export async function getFailoverSettings(forceRefresh = false): Promise<Failove
 
   const base = defaultSettings();
   try {
-    const { data, error } = await supabaseAdmin.storage
+    let rawText: string | null = null;
+    const { data: signedData } = await supabaseAdmin.storage
       .from('fuel-receipts')
-      .download(FAILOVER_CONFIG_PATH);
+      .createSignedUrl(FAILOVER_CONFIG_PATH, 30);
 
-    if (!error && data) {
-      const parsed = JSON.parse(await data.text());
+    if (signedData?.signedUrl) {
+      const bustUrl = `${signedData.signedUrl}&_t=${Date.now()}`;
+      const res = await fetch(bustUrl, { cache: 'no-store' });
+      if (res.ok) {
+        rawText = await res.text();
+      }
+    }
+
+    if (!rawText) {
+      const { data, error } = await supabaseAdmin.storage
+        .from('fuel-receipts')
+        .download(FAILOVER_CONFIG_PATH);
+      if (!error && data) {
+        rawText = await data.text();
+      }
+    }
+
+    if (rawText) {
+      const parsed = JSON.parse(rawText);
       const merged: FailoverSettings = {
         storageMode: parsed.storageMode || base.storageMode,
         dbMode: parsed.dbMode || base.dbMode,
@@ -151,7 +169,11 @@ export async function saveFailoverSettings(next: FailoverSettings): Promise<void
 
 export function buildNodeClient(url: string, serviceKey: string): SupabaseClient | null {
   if (!url || !serviceKey) return null;
-  return createClient(url.trim(), serviceKey.trim());
+  return createClient(url.trim(), serviceKey.trim(), {
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+    },
+  });
 }
 
 export interface ActiveClientNode {
@@ -258,7 +280,13 @@ export async function measureNodeHealth(
     ]);
 
     const totalBytes = storeRes.bytes + apksRes.bytes;
-    const errMsg = uRes.error?.message || tRes.error?.message;
+    const uErr = uRes.error
+      ? uRes.error.message || (uRes.status === 403 ? 'HTTP 403: Grant table privileges to service_role' : `Error ${uRes.status}`)
+      : '';
+    const tErr = tRes.error
+      ? tRes.error.message || (tRes.status === 403 ? 'HTTP 403: Grant table privileges to service_role' : `Error ${tRes.status}`)
+      : '';
+    const errMsg = uErr || tErr || undefined;
     return {
       id,
       label,
