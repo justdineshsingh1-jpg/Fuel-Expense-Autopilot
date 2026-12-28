@@ -20,6 +20,9 @@ export interface FailoverSettings {
   storageThresholdMb: number; // Auto-failover storage limit per node (e.g. 850 MB of 1,000 MB)
   dbRowThreshold: number; // Auto-failover DB trip row threshold per node (e.g. 40,000 rows)
   readMergeAllNodes: boolean;
+  autoBackupEnabled?: boolean;
+  autoBackupThresholdPct?: number; // Default 80 (% of capacity threshold)
+  autoDownloadZipOnPortal?: boolean;
   secondary: Omit<RemoteNodeConfig, 'id'>;
   tertiary: Omit<RemoteNodeConfig, 'id'>;
   updatedAt?: string;
@@ -57,6 +60,9 @@ function defaultSettings(): FailoverSettings {
     storageThresholdMb: 850,
     dbRowThreshold: 40000,
     readMergeAllNodes: true,
+    autoBackupEnabled: true,
+    autoBackupThresholdPct: 80,
+    autoDownloadZipOnPortal: true,
     secondary: {
       label: 'Database & Storage #2 (Secondary)',
       url: secUrl,
@@ -115,6 +121,14 @@ export async function getFailoverSettings(forceRefresh = false): Promise<Failove
         dbRowThreshold: Number(parsed.dbRowThreshold || base.dbRowThreshold),
         readMergeAllNodes:
           parsed.readMergeAllNodes !== undefined ? Boolean(parsed.readMergeAllNodes) : true,
+        autoBackupEnabled:
+          parsed.autoBackupEnabled !== undefined ? Boolean(parsed.autoBackupEnabled) : true,
+        autoBackupThresholdPct: Math.min(
+          95,
+          Math.max(50, Number(parsed.autoBackupThresholdPct || base.autoBackupThresholdPct || 80))
+        ),
+        autoDownloadZipOnPortal:
+          parsed.autoDownloadZipOnPortal !== undefined ? Boolean(parsed.autoDownloadZipOnPortal) : true,
         secondary: {
           label: parsed.secondary?.label || base.secondary.label,
           url: base.secondary.url || parsed.secondary?.url || '',

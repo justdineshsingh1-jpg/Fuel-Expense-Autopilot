@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/admin/auto-backup?cron=1",
+      "schedule": "0 2 * * *"
+    }
+  ]
+}

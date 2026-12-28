@@ -186,6 +186,18 @@ export async function POST(request: Request) {
       dbRowThreshold: Number(body.dbRowThreshold || current.dbRowThreshold),
       readMergeAllNodes:
         body.readMergeAllNodes !== undefined ? Boolean(body.readMergeAllNodes) : current.readMergeAllNodes,
+      autoBackupEnabled:
+        body.autoBackupEnabled !== undefined
+          ? Boolean(body.autoBackupEnabled)
+          : current.autoBackupEnabled ?? true,
+      autoBackupThresholdPct: Math.min(
+        95,
+        Math.max(50, Number(body.autoBackupThresholdPct ?? current.autoBackupThresholdPct ?? 80))
+      ),
+      autoDownloadZipOnPortal:
+        body.autoDownloadZipOnPortal !== undefined
+          ? Boolean(body.autoDownloadZipOnPortal)
+          : current.autoDownloadZipOnPortal ?? true,
       secondary: {
         label: body.secondary?.label || current.secondary.label,
         url: body.secondary?.url !== undefined ? String(body.secondary.url).trim() : current.secondary.url,
